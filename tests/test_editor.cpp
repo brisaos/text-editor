@@ -1,6 +1,7 @@
 #include "buffer.hpp"
 #include "canvas.hpp"
 #include "config.hpp"
+#include "editor_app.hpp"
 #include "editor_view.hpp"
 #include "file_dialog.hpp"
 #include "file_io.hpp"
@@ -1517,6 +1518,116 @@ void test_modals_file_picker_and_info_banner() {
     remove_tree(tmp.c_str());
 }
 
+void test_editor_app_full_shell_and_render() {
+    editor::set_locale("en");
+    ui::String tmp = make_temp_dir("app");
+    ui::String f1 = ui::String::format("%s/hello.cpp", tmp.c_str());
+    ui::String f2 = ui::String::format("%s/notes.md", tmp.c_str());
+    CHECK(write_raw_bytes(f1.c_str(), "#include <stdio.h>\nint main() {\n    return 0;\n}\n", 49));
+    CHECK(write_raw_bytes(f2.c_str(), "# Notes\nhello world\nhello brisa\n", 32));
+
+    editor::EditorApp app;
+    app.config().set_sandbox_dir(tmp.c_str());
+    app.init(nullptr, false);
+    app.handle_resize(920, 640);
+
+    int quit_count = 0;
+    ui::String last_title;
+    app.on_request_quit = [&]() { quit_count++; };
+    app.on_title_changed = [&](const char *t) { last_title = t ? t : ""; };
+
+    /* 1. Opening first file reuses clean blank Untitled tab and detects C++ syntax. */
+    CHECK_EQ(app.tab_count(), 1u);
+    CHECK(app.open_file(f1.c_str(), 3, 5));
+    CHECK_EQ(app.tab_count(), 1u);
+    CHECK_EQ(app.active_tab()->syntax_mode, editor::SyntaxMode::Cpp);
+    CHECK_EQ(app.active_tab()->buffer.line_col_from_offset(app.active_tab()->buffer.caret()).line,
+             2u);
+
+    /* 2. Opening second file creates tab 2; re-opening f1 deduplicates back to tab 0. */
+    CHECK(app.open_file(f2.c_str()));
+    CHECK_EQ(app.tab_count(), 2u);
+    CHECK_EQ(app.active_tab_index(), 1);
+    CHECK_EQ(app.active_tab()->syntax_mode, editor::SyntaxMode::Markdown);
+
+    CHECK(app.open_file(f1.c_str(), 2, 1));
+    CHECK_EQ(app.tab_count(), 2u);
+    CHECK_EQ(app.active_tab_index(), 0);
+
+    /* Ctrl+Tab switches to tab 1 (notes.md). */
+    CHECK(app.handle_global_key(make_key(KEY_TAB, ui::MOD_CTRL)));
+    CHECK_EQ(app.active_tab_index(), 1);
+
+    /* 3. Ctrl+H Find & Replace All workflow + Save + single-step Undo. */
+    CHECK(app.handle_global_key(make_key(KEY_H, ui::MOD_CTRL)));
+    CHECK(app.find_bar()->is_open());
+    CHECK(app.find_bar()->is_replace_mode());
+    app.find_bar()->set_query("hello");
+    app.find_bar()->set_replacement("hola");
+    app.replace_all();
+    CHECK_STR(app.active_tab()->buffer.to_string().c_str(), "# Notes\nhola world\nhola brisa\n");
+    CHECK(app.active_tab()->buffer.is_dirty());
+    CHECK(last_title.starts_with("* notes.md"));
+
+    /* Esc closes FindBar and returns focus to EditorView. */
+    CHECK(app.handle_global_key(make_key(KEY_ESC)));
+    CHECK(!app.find_bar()->is_open());
+    CHECK_EQ(app.host().focused(), app.editor_view());
+
+    /* request_quit() with dirty tab opens UnsavedDialog instead of quitting immediately. */
+    CHECK(!app.request_quit());
+    CHECK_EQ(quit_count, 0);
+    CHECK(app.host().has_modal_overlay());
+    /* Press Esc to cancel quit modal. */
+    CHECK(app.host().dispatch_key(make_key(KEY_ESC)));
+    CHECK(!app.host().has_modal_overlay());
+
+    /* Ctrl+S saves notes.md cleanly -> clears dirty flag and allows immediate quit. */
+    CHECK(app.handle_global_key(make_key(KEY_S, ui::MOD_CTRL)));
+    CHECK(!app.active_tab()->buffer.is_dirty());
+    CHECK_STR(read_raw_bytes(f2.c_str()).c_str(), "# Notes\nhola world\nhola brisa\n");
+
+    /* 4. External disk modification shows InfoBanner on window focus; reload updates buffer. */
+    CHECK(write_raw_bytes(f2.c_str(), "# Notes\nreloaded from disk\n", 27));
+    app.handle_window_focus(true);
+    CHECK(app.info_banner()->is_shown());
+    app.reload_active_tab();
+    CHECK_STR(app.active_tab()->buffer.to_string().c_str(), "# Notes\nreloaded from disk\n");
+    CHECK(!app.info_banner()->is_shown());
+
+    /* 5. Full-window offscreen rendering: Light, Dark, High Contrast, 200% HiDPI, Spanish (es). */
+    app.open_find(true);
+    app.find_bar()->set_query("reloaded");
+    app.handle_resize(920, 640);
+
+    ui::set_theme(ui::ThemeMode::Light);
+    OffscreenCanvas full_light(920, 640);
+    app.host().paint(full_light.canvas, gfx::Rect{0, 0, 920, 640}, 120u);
+    CHECK(count_non_matching_pixels(full_light.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 100000u);
+
+    ui::set_theme(ui::ThemeMode::Dark);
+    editor::set_locale("es");
+    app.refresh_locale();
+    app.handle_resize(920, 640);
+    OffscreenCanvas full_dark_es(920, 640);
+    app.host().paint(full_dark_es.canvas, gfx::Rect{0, 0, 920, 640}, 120u);
+    CHECK(count_non_matching_pixels(full_dark_es.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 100000u);
+    CHECK(full_light.canvas.get_pixel(500, 400) != full_dark_es.canvas.get_pixel(500, 400));
+
+    ui::set_theme(ui::ThemeMode::HighContrast);
+    OffscreenCanvas full_hc_2x(1840, 1280);
+    app.host().paint(full_hc_2x.canvas, gfx::Rect{0, 0, 1840, 1280}, 240u);
+    CHECK(count_non_matching_pixels(full_hc_2x.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 100000u);
+
+    /* Clean quit succeeds immediately when no tabs are dirty. */
+    CHECK(app.request_quit());
+    CHECK_EQ(quit_count, 1);
+
+    editor::set_locale("en");
+    ui::set_theme(ui::ThemeMode::Light);
+    remove_tree(tmp.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -1534,6 +1645,7 @@ int main() {
     test_tab_strip_and_status_bar();
     test_find_bar_workflow();
     test_modals_file_picker_and_info_banner();
+    test_editor_app_full_shell_and_render();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
