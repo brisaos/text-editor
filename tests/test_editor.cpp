@@ -1,3 +1,4 @@
+#include "buffer.hpp"
 #include "config.hpp"
 #include "i18n_local.hpp"
 
@@ -159,11 +160,250 @@ void test_config_persistence_and_sandbox() {
     remove_tree(tmp.c_str());
 }
 
+void verify_line_index_matches_oracle(const editor::TextBuffer &tb, const ui::String &oracle) {
+    CHECK_EQ(tb.size(), oracle.size());
+    CHECK_STR(tb.to_string().c_str(), oracle.c_str());
+
+    ui::Vec<size_t> expected_starts;
+    expected_starts.push_back(0);
+    for (size_t i = 0; i < oracle.size(); i++) {
+        if (oracle[i] == '\n') {
+            expected_starts.push_back(i + 1);
+        }
+    }
+    CHECK_EQ(tb.line_count(), expected_starts.size());
+    for (size_t l = 0; l < expected_starts.size(); l++) {
+        CHECK_EQ(tb.line_start(l), expected_starts[l]);
+        size_t exp_end = (l + 1 < expected_starts.size()) ? (expected_starts[l + 1] - 1) : oracle.size();
+        CHECK_EQ(tb.line_end(l), exp_end);
+        CHECK_EQ(tb.line_from_offset(expected_starts[l]), l);
+        CHECK_EQ(tb.line_from_offset(exp_end), l);
+    }
+}
+
+void test_gap_buffer_and_line_index_fuzz() {
+    editor::TextBuffer tb;
+    ui::String oracle;
+
+    /* Deterministic LCG fuzzing across 400 random inserts/erases with & without newlines. */
+    uint32_t rng = 0x13579BDFu;
+    auto next_u32 = [&]() -> uint32_t {
+        rng = rng * 1664525u + 1013904223u;
+        return rng;
+    };
+
+    const char *snippets[] = {
+        "a",
+        "hello ",
+        "\n",
+        "line1\nline2",
+        "\n\n",
+        "xyz123",
+        "alpha\nbeta\ngamma\n",
+        "   ",
+    };
+
+    for (int step = 0; step < 400; step++) {
+        uint32_t action = next_u32() % 3u;
+        if (action != 0 || oracle.empty()) {
+            size_t pos = oracle.empty() ? 0 : (next_u32() % (oracle.size() + 1));
+            const char *s = snippets[next_u32() % (sizeof(snippets) / sizeof(snippets[0]))];
+            size_t slen = strlen(s);
+            CHECK(tb.replace_range(pos, pos, s, slen));
+            oracle.insert(pos, s, slen);
+        } else {
+            size_t pos = next_u32() % oracle.size();
+            size_t max_len = oracle.size() - pos;
+            size_t len = (next_u32() % ui::min<size_t>(max_len, 12u)) + 1u;
+            CHECK(tb.replace_range(pos, pos + len, "", 0));
+            oracle.erase(pos, len);
+        }
+        if ((step % 25) == 0 || step == 399) {
+            verify_line_index_matches_oracle(tb, oracle);
+        }
+    }
+
+    /* Verify GapBuffer spans concatenate to the exact oracle string. */
+    editor::GapBuffer::Spans sp = tb.spans();
+    ui::String joined;
+    if (sp.first && sp.first_len > 0) {
+        joined.append(sp.first, sp.first_len);
+    }
+    if (sp.second && sp.second_len > 0) {
+        joined.append(sp.second, sp.second_len);
+    }
+    CHECK_STR(joined.c_str(), oracle.c_str());
+}
+
+void test_utf8_navigation_and_editing() {
+    editor::TextBuffer tb;
+    /* Mix ASCII, 2-byte Spanish (ñ, ó), 3-byte euro (€), and 4-byte emoji (😀). */
+    const char *sample = "Hola ni\xC3\xB1o \xE2\x82\xAC\xF0\x9F\x98\x80\n  indentado\nfin";
+    CHECK(tb.set_text(sample));
+    CHECK_EQ(tb.line_count(), 3u);
+    CHECK(!tb.is_dirty());
+
+    /* Line 0 codepoint count: "Hola niño €😀" = 4+1+4+1+1+1 = 12 codepoints. */
+    size_t l0_end = tb.line_end(0);
+    editor::LineCol lc = tb.line_col_from_offset(l0_end);
+    CHECK_EQ(lc.line, 0u);
+    CHECK_EQ(lc.col_chars, 12u);
+    CHECK_EQ(tb.offset_from_line_col(0, 12), l0_end);
+
+    /* Clamping mid-sequence offsets snaps backward to the UTF-8 lead byte. */
+    size_t emoji_start = tb.utf8_prev(l0_end);
+    CHECK_EQ(l0_end - emoji_start, 4u);
+    CHECK_EQ(tb.utf8_clamp_boundary(emoji_start + 2), emoji_start);
+    CHECK_EQ(tb.utf8_next(emoji_start), l0_end);
+
+    /* Smart Home on indented line toggles between first non-space and column 0. */
+    tb.set_caret(tb.line_end(1));
+    tb.move_home(false, false, true);
+    CHECK_EQ(tb.caret(), tb.line_start(1) + 2u);
+    tb.move_home(false, false, true);
+    CHECK_EQ(tb.caret(), tb.line_start(1));
+
+    /* Sticky vertical column moves across shorter line and restores column on longer line. */
+    tb.set_caret(tb.offset_from_line_col(0, 8));
+    tb.move_down(false); /* line 1 has 11 chars -> col 8 */
+    CHECK_EQ(tb.line_col_from_offset(tb.caret()).line, 1u);
+    CHECK_EQ(tb.line_col_from_offset(tb.caret()).col_chars, 8u);
+    tb.move_down(false); /* line 2 "fin" has 3 chars -> clamped to 3 */
+    CHECK_EQ(tb.line_col_from_offset(tb.caret()).line, 2u);
+    CHECK_EQ(tb.line_col_from_offset(tb.caret()).col_chars, 3u);
+    tb.move_up(false); /* sticky col 8 restored on line 1 */
+    CHECK_EQ(tb.line_col_from_offset(tb.caret()).line, 1u);
+    CHECK_EQ(tb.line_col_from_offset(tb.caret()).col_chars, 8u);
+
+    /* Word selection & word-jump handle UTF-8 word bytes ("niño"). */
+    tb.select_word_at(6);
+    CHECK_STR(tb.selected_text().c_str(), "ni\xC3\xB1o");
+
+    /* Read-only blocks edits cleanly. */
+    tb.set_read_only(true);
+    CHECK(!tb.insert("X"));
+    CHECK(!tb.delete_backward());
+    CHECK(!tb.is_dirty());
+    tb.set_read_only(false);
+}
+
+void test_undo_redo_coalescing_groups_and_dirty() {
+    editor::TextBuffer tb;
+    tb.set_clock_override_ms(1000);
+    CHECK(tb.set_text(""));
+    CHECK(!tb.is_dirty());
+
+    /* Typing within 600ms coalesces into a single undo entry. */
+    CHECK(tb.insert("h"));
+    tb.set_clock_override_ms(1100);
+    CHECK(tb.insert("i"));
+    CHECK_STR(tb.to_string().c_str(), "hi");
+    CHECK(tb.is_dirty());
+
+    /* Save at revision "hi"; further typing must NOT coalesce across saved_rev_. */
+    tb.mark_saved();
+    CHECK(!tb.is_dirty());
+
+    tb.set_clock_override_ms(1200);
+    CHECK(tb.insert("!"));
+    tb.set_clock_override_ms(1250);
+    CHECK(tb.insert("!"));
+    CHECK_STR(tb.to_string().c_str(), "hi!!");
+    CHECK(tb.is_dirty());
+
+    /* One undo reverts "!!" cleanly back to the exact saved state "hi". */
+    CHECK(tb.undo());
+    CHECK_STR(tb.to_string().c_str(), "hi");
+    CHECK(!tb.is_dirty());
+
+    /* Another undo reverts "hi" back to "" -> dirty again because saved state was "hi". */
+    CHECK(tb.undo());
+    CHECK_STR(tb.to_string().c_str(), "");
+    CHECK(tb.is_dirty());
+
+    /* Redo returns to saved state "hi" -> clean again. */
+    CHECK(tb.redo());
+    CHECK_STR(tb.to_string().c_str(), "hi");
+    CHECK(!tb.is_dirty());
+
+    /* Branching edit after undo never falsely matches saved_rev_. */
+    CHECK(tb.undo());
+    CHECK(tb.insert("yo"));
+    CHECK(tb.is_dirty());
+    CHECK(!tb.can_redo());
+
+    /* Compound undo group (e.g. multi-line indent or Replace All) undoes & redoes in 1 step. */
+    CHECK(tb.set_text("one\ntwo\nthree"));
+    tb.select_all();
+    CHECK(tb.indent_selection(false, true, 2));
+    CHECK_STR(tb.to_string().c_str(), "  one\n  two\n  three");
+    CHECK(tb.undo());
+    CHECK_STR(tb.to_string().c_str(), "one\ntwo\nthree");
+    CHECK(!tb.is_dirty());
+    CHECK(tb.redo());
+    CHECK_STR(tb.to_string().c_str(), "  one\n  two\n  three");
+    CHECK(tb.indent_selection(true, true, 2));
+    CHECK_STR(tb.to_string().c_str(), "one\ntwo\nthree");
+
+    /* Line operations: duplicate, move up/down, delete. */
+    CHECK(tb.set_text("first\nsecond\nthird"));
+    tb.set_caret(tb.line_start(1));
+    CHECK(tb.move_lines(-1));
+    CHECK_STR(tb.to_string().c_str(), "second\nfirst\nthird");
+    CHECK(tb.move_lines(1));
+    CHECK_STR(tb.to_string().c_str(), "first\nsecond\nthird");
+    CHECK(tb.duplicate_line_or_selection());
+    CHECK_STR(tb.to_string().c_str(), "first\nsecond\nsecond\nthird");
+    CHECK(tb.delete_current_lines());
+    CHECK_STR(tb.to_string().c_str(), "first\nsecond\nthird");
+
+    /* EOL style change marks document dirty until saved. */
+    tb.mark_saved();
+    CHECK(!tb.is_dirty());
+    tb.set_eol_style(editor::EolStyle::CRLF);
+    CHECK(tb.is_dirty());
+    tb.mark_saved();
+    CHECK(!tb.is_dirty());
+}
+
+void test_large_file_50k_lines_performance() {
+    editor::TextBuffer tb;
+    ui::String big;
+    const size_t N = 50000;
+    big.reserve(N * 16);
+    for (size_t i = 0; i < N; i++) {
+        big.append("line 0123456789\n", 16);
+    }
+    CHECK(tb.set_text(big.c_str(), big.size()));
+    CHECK_EQ(tb.line_count(), N + 1);
+
+    /* Same-line edits near top of a 50k-line file use O(1) deferred delta. */
+    uint64_t t0 = ui::monotonic_ms();
+    tb.set_caret(5);
+    for (int i = 0; i < 200; i++) {
+        tb.insert("x");
+    }
+    /* Perform 5,000 O(log N) binary-search line lookups across the 50k lines. */
+    for (size_t i = 0; i < 5000; i++) {
+        size_t target = (i * 10u) % N;
+        size_t off = tb.line_start(target);
+        CHECK_EQ(tb.line_from_offset(off), target);
+    }
+    uint64_t elapsed_ms = ui::monotonic_ms() - t0;
+    CHECK(elapsed_ms < 1000u);
+    CHECK_EQ(tb.line_start(1), 16u + 200u);
+    CHECK_STR(tb.line_text(49999).c_str(), "line 0123456789");
+}
+
 } // namespace
 
 int main() {
     test_i18n_catalogs();
     test_config_persistence_and_sandbox();
+    test_gap_buffer_and_line_index_fuzz();
+    test_utf8_navigation_and_editing();
+    test_undo_redo_coalescing_groups_and_dirty();
+    test_large_file_50k_lines_performance();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
