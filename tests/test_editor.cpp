@@ -2,6 +2,7 @@
 #include "canvas.hpp"
 #include "config.hpp"
 #include "editor_view.hpp"
+#include "file_dialog.hpp"
 #include "file_io.hpp"
 #include "find_bar.hpp"
 #include "i18n_local.hpp"
@@ -1386,6 +1387,136 @@ void test_find_bar_workflow() {
     editor::set_locale("en");
 }
 
+void test_modals_file_picker_and_info_banner() {
+    editor::set_locale("en");
+    ui::String tmp = make_temp_dir("picker");
+    ui::String sub = ui::String::format("%s/sub", tmp.c_str());
+    mkdir(sub.c_str(), 0755);
+    ui::String f_txt = ui::String::format("%s/notes.txt", tmp.c_str());
+    ui::String f_bin = ui::String::format("%s/image.bin", tmp.c_str());
+    CHECK(write_raw_bytes(f_txt.c_str(), "hello\n", 6));
+    CHECK(write_raw_bytes(f_bin.c_str(), "data", 4));
+
+    ui::WidgetHost host;
+    ui::Box *bg_root = new ui::Box();
+    host.set_root(bg_root, true);
+    host.layout(760, 520);
+
+    /* 1. InfoBanner show/hide height & rendering. */
+    editor::InfoBanner banner;
+    CHECK(!banner.is_shown());
+    CHECK_EQ(banner.measure(ui::Size{760, 100}).h, 0);
+    int reload_clicks = 0;
+    banner.show(editor::InfoBannerKind::Warning, "File changed on disk", "Reload",
+                [&]() { reload_clicks++; });
+    CHECK(banner.is_shown());
+    CHECK_EQ(banner.measure(ui::Size{760, 100}).h, editor::InfoBanner::BANNER_HEIGHT);
+    banner.arrange(gfx::Rect{0, 0, 760, editor::InfoBanner::BANNER_HEIGHT});
+    OffscreenCanvas bn_c(760, editor::InfoBanner::BANNER_HEIGHT);
+    {
+        ui::PaintContext ctx(bn_c.canvas, 120u);
+        banner.paint(ctx);
+    }
+    CHECK(count_non_matching_pixels(bn_c.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 1000u);
+    banner.hide();
+    CHECK(!banner.is_shown());
+    (void)reload_clicks;
+
+    /* 2. GoToLineDialog parsing & modal submit. */
+    size_t gl = 0, gc = 0;
+    CHECK(editor::GoToLineDialog::parse_line_col_spec("42", &gl, &gc));
+    CHECK_EQ(gl, 42u);
+    CHECK_EQ(gc, 1u);
+    CHECK(editor::GoToLineDialog::parse_line_col_spec(" 15:8 ", &gl, &gc));
+    CHECK_EQ(gl, 15u);
+    CHECK_EQ(gc, 8u);
+    CHECK(!editor::GoToLineDialog::parse_line_col_spec("0", &gl, &gc));
+    CHECK(!editor::GoToLineDialog::parse_line_col_spec("abc", &gl, &gc));
+
+    editor::GoToLineDialog goto_dlg;
+    size_t got_l = 0, got_c = 0;
+    goto_dlg.show(&host, 3, 200, [&](size_t l, size_t c) {
+        got_l = l;
+        got_c = c;
+    });
+    CHECK(goto_dlg.is_open());
+    goto_dlg.input()->set_text("77:4");
+    CHECK(goto_dlg.on_key(make_key(KEY_ENTER)));
+    CHECK(!goto_dlg.is_open());
+    CHECK_EQ(got_l, 77u);
+    CHECK_EQ(got_c, 4u);
+
+    /* 3. UnsavedDialog: Save / Don't Save / Cancel choices. */
+    editor::UnsavedDialog unsaved_dlg;
+    editor::UnsavedChoice choice = editor::UnsavedChoice::Cancel;
+    unsaved_dlg.show(&host, "notes.txt", [&](editor::UnsavedChoice ch) { choice = ch; });
+    CHECK(unsaved_dlg.is_open());
+    OffscreenCanvas ud_c(760, 520);
+    host.paint(ud_c.canvas, gfx::Rect{0, 0, 760, 520}, 120u);
+    CHECK(count_non_matching_pixels(ud_c.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 5000u);
+    CHECK(unsaved_dlg.on_key(make_key(KEY_ENTER)));
+    CHECK(!unsaved_dlg.is_open());
+    CHECK_EQ(choice, editor::UnsavedChoice::Save);
+
+    unsaved_dlg.show(&host, "notes.txt", [&](editor::UnsavedChoice ch) { choice = ch; });
+    CHECK(unsaved_dlg.on_key(make_key(KEY_ESC)));
+    CHECK_EQ(choice, editor::UnsavedChoice::Cancel);
+
+    /* 4. FilePickerDialog: directory listing, text filter, folder create, overwrite confirm. */
+    editor::FilePickerDialog picker;
+    picker.set_sandbox_dir(tmp.c_str());
+    ui::String picked;
+    picker.show(&host, editor::FilePickerMode::Open, tmp.c_str(), "",
+                [&](const ui::String &p) { picked = p; });
+    CHECK(picker.is_open());
+    CHECK_STR(picker.current_dir().c_str(), tmp.c_str());
+    /* Entries: "..", "sub", "image.bin", "notes.txt" -> 4 entries. */
+    CHECK_EQ(picker.entries().size(), 4u);
+    CHECK(picker.entries()[0].is_parent);
+    CHECK(picker.entries()[1].is_dir);
+    CHECK_STR(picker.entries()[1].name.c_str(), "sub");
+
+    /* Enabling text-only filter hides image.bin while keeping sub and notes.txt. */
+    picker.set_filter_text_only(true);
+    CHECK_EQ(picker.entries().size(), 3u);
+    CHECK_STR(picker.entries()[2].name.c_str(), "notes.txt");
+
+    /* Confirming notes.txt in Open mode returns full path immediately. */
+    picker.set_filename("notes.txt");
+    picker.trigger_confirm();
+    CHECK(!picker.is_open());
+    CHECK_STR(picked.c_str(), f_txt.c_str());
+
+    /* SaveAs onto existing notes.txt triggers overwrite confirmation first. */
+    picked.clear();
+    picker.show(&host, editor::FilePickerMode::SaveAs, tmp.c_str(), "notes.txt",
+                [&](const ui::String &p) { picked = p; });
+    CHECK(picker.is_open());
+    picker.trigger_confirm();
+    CHECK(picker.is_open());
+    CHECK(picker.is_confirming_overwrite());
+    CHECK(picked.empty());
+
+    OffscreenCanvas fp_c(760, 520);
+    host.paint(fp_c.canvas, gfx::Rect{0, 0, 760, 520}, 120u);
+    CHECK(count_non_matching_pixels(fp_c.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 5000u);
+
+    picker.confirm_overwrite_yes();
+    CHECK(!picker.is_open());
+    CHECK_STR(picked.c_str(), f_txt.c_str());
+
+    /* Create folder inside picker updates directory entries cleanly. */
+    picker.show(&host, editor::FilePickerMode::SaveAs, tmp.c_str(), "new.txt",
+                [&](const ui::String &p) { picked = p; });
+    CHECK(picker.create_folder("created_dir"));
+    CHECK(picker.navigate_to(ui::String::format("%s/created_dir", tmp.c_str()).c_str()));
+    CHECK(picker.navigate_up());
+    CHECK_STR(picker.current_dir().c_str(), tmp.c_str());
+    picker.close();
+
+    remove_tree(tmp.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -1402,6 +1533,7 @@ int main() {
     test_syntax_lexer_and_theme_palettes();
     test_tab_strip_and_status_bar();
     test_find_bar_workflow();
+    test_modals_file_picker_and_info_banner();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
