@@ -186,7 +186,7 @@ editor [options] [file[:line[:col]] ...]
   - *Verify Stage 1:* `make check && make unit-test` passes buffer fuzzing, UTF-8 edge cases, 50,000-line `O(log N)` line-lookup benchmark, atomic save/BOM/CRLF round-trips, and Replace All undo tests.
 
 ### Stage 2 — Virtualized `EditorView` & Lightweight Syntax Highlighting
-- [ ] **2.1** Build `EditorView` (`src/editor_view.*`): virtualized visible-line painting, optional line-number gutter, active-line tint, unwrapped horizontal+vertical scrolling, and lazy visual **Word Wrap** (`Alt+Z`).
+- [x] **2.1** Build `EditorView` (`src/editor_view.*`): virtualized visible-line painting, optional line-number gutter, active-line tint, unwrapped horizontal+vertical scrolling, and lazy visual **Word Wrap** (`Alt+Z`).
 - [ ] **2.2** Add full mouse & keyboard interaction in `EditorView`: click/drag/double/triple-click selection, edge auto-scroll, smart `Home`, `Tab`/`Shift+Tab` block indent, auto-indent on `Enter`, `Ctrl+D` / `Ctrl+Shift+K` / `Alt+Up/Down`, `F5` timestamp, `Ctrl+Wheel` / `Ctrl+±/0` zoom (`50%–300%`), right-click `ContextMenu`, and `ui::ImeClient`.
 - [ ] **2.3** Implement zero-allocation visible-line syntax lexer (`src/syntax.*`) for Plain Text, C/C++, Shell, INI/`.conf`/`.app`, Markdown, and JSON with Light/Dark/High Contrast token palettes.
   - *Verify Stage 2:* `make check && make unit-test` passes offscreen `EditorView` layout, hit-testing, word-wrap geometry, indentation, lexer token spans, and HiDPI rendering tests.

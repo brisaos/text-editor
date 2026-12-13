@@ -1,8 +1,11 @@
 #include "buffer.hpp"
+#include "canvas.hpp"
 #include "config.hpp"
+#include "editor_view.hpp"
 #include "file_io.hpp"
 #include "i18n_local.hpp"
 #include "search.hpp"
+#include "theme.hpp"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -705,6 +708,150 @@ void test_search_and_replace_engine() {
     rep_tb.set_read_only(false);
 }
 
+struct OffscreenCanvas {
+    uint32_t *buf;
+    gfx::Canvas canvas;
+
+    OffscreenCanvas(int32_t w, int32_t h)
+        : buf(static_cast<uint32_t *>(calloc(static_cast<size_t>(w) * static_cast<size_t>(h),
+                                             sizeof(uint32_t)))),
+          canvas(buf, w, h) {}
+
+    ~OffscreenCanvas() { free(buf); }
+};
+
+size_t count_non_matching_pixels(const gfx::Canvas &c, gfx::Color bg) {
+    size_t diff = 0;
+    uint32_t bg_px = bg.to_argb();
+    const uint32_t *px = c.pixels();
+    size_t total = static_cast<size_t>(c.width()) * static_cast<size_t>(c.height());
+    for (size_t i = 0; i < total; i++) {
+        if (px[i] != bg_px) {
+            diff++;
+        }
+    }
+    return diff;
+}
+
+void test_editor_view_layout_wrap_and_render() {
+    editor::TextBuffer tb;
+    CHECK(tb.set_text("First line with some words to test wrapping across a narrow viewport\n"
+                      "\tindented_with_tab\n"
+                      "supercalifragilisticexpialidocious_unbroken_token_1234567890\n"
+                      "Last line"));
+
+    editor::EditorView view;
+    view.set_document(&tb);
+    view.arrange(gfx::Rect{0, 0, 320, 180});
+
+    /* Unwrapped mode geometry. */
+    CHECK(!view.word_wrap());
+    CHECK(view.show_line_numbers());
+    CHECK(view.gutter_width() > 24);
+    CHECK_EQ(view.total_visual_rows(), 4u);
+    CHECK(view.hscroll_rect().w > 0);
+    CHECK(view.max_scroll_x() > 0);
+
+    /* Round-trip point_from_offset <-> offset_from_point on line 0 and line 1. */
+    size_t off_a = 10;
+    ui::Point pt_a = view.point_from_offset(off_a);
+    CHECK_EQ(view.offset_from_point(pt_a.x + 1, pt_a.y + 2), off_a);
+
+    size_t off_l1 = tb.line_start(1) + 5;
+    ui::Point pt_l1 = view.point_from_offset(off_l1);
+    CHECK(pt_l1.y > pt_a.y);
+    CHECK_EQ(view.offset_from_point(pt_l1.x + 1, pt_l1.y + 2), off_l1);
+
+    /* Shift+Wheel scrolls horizontally in unwrapped mode. */
+    ui::WheelEvent hwe;
+    hwe.dy = 1;
+    hwe.modifiers = ui::MOD_SHIFT;
+    CHECK(view.on_wheel(hwe));
+    CHECK(view.scroll_x() > 0);
+
+    /* Enable Word Wrap: horizontal scroll resets to 0, visual rows expand > logical lines. */
+    view.set_word_wrap(true);
+    CHECK_EQ(view.scroll_x(), 0);
+    CHECK_EQ(view.max_scroll_x(), 0);
+    CHECK_EQ(view.hscroll_rect().w, 0);
+    CHECK(view.total_visual_rows() > tb.line_count());
+
+    /* Verify visual_row_to_logical and offset_from_point on wrapped continuation sub-rows. */
+    ui::Vec<editor::WrapSegment> segs0;
+    gfx::Rect vp = view.text_viewport_rect();
+    view.wrap_logical_line(0, vp.w - editor::EditorView::TEXT_PAD_X * 2, &segs0);
+    CHECK(segs0.size() >= 2u);
+    size_t out_l = 99, out_sub = 99;
+    view.visual_row_to_logical(1, &out_l, &out_sub);
+    CHECK_EQ(out_l, 0u);
+    CHECK_EQ(out_sub, 1u);
+
+    size_t wrapped_off = segs0[1].byte_start + 2;
+    size_t sub_check = 0;
+    CHECK_EQ(view.logical_offset_to_visual_row(wrapped_off, &sub_check), 1u);
+    CHECK_EQ(sub_check, 1u);
+    ui::Point pt_wrap = view.point_from_offset(wrapped_off);
+    CHECK_EQ(view.offset_from_point(pt_wrap.x + 1, pt_wrap.y + 2), wrapped_off);
+
+    /* Hard-wrap breaks unbroken long token on line 2 across multiple segments. */
+    ui::Vec<editor::WrapSegment> segs2;
+    view.wrap_logical_line(2, vp.w - editor::EditorView::TEXT_PAD_X * 2, &segs2);
+    CHECK(segs2.size() >= 2u);
+    CHECK_EQ(segs2.front().byte_start, 0u);
+    CHECK_EQ(segs2.back().byte_end, tb.line_length(2));
+
+    /* Offscreen rendering across Light, Dark, High Contrast, and 200% HiDPI. */
+    ui::WidgetHost host;
+    editor::EditorView *hosted = new editor::EditorView();
+    hosted->set_document(&tb);
+    hosted->set_search_highlight("line", editor::SearchOptions{false, false, true});
+    tb.set_selection(0, 10);
+    host.set_root(hosted, true);
+    host.layout(400, 240);
+    host.set_focus(hosted, true);
+
+    ui::set_theme(ui::ThemeMode::Light);
+    OffscreenCanvas c_light(400, 240);
+    host.paint(c_light.canvas, gfx::Rect{0, 0, 400, 240}, 120u);
+    CHECK(count_non_matching_pixels(c_light.canvas, ui::active_theme().ctrl_input_bg) > 1000u);
+    uint32_t light_bg_px = c_light.canvas.get_pixel(300, 200);
+
+    ui::set_theme(ui::ThemeMode::Dark);
+    OffscreenCanvas c_dark(400, 240);
+    host.paint(c_dark.canvas, gfx::Rect{0, 0, 400, 240}, 120u);
+    CHECK(count_non_matching_pixels(c_dark.canvas, ui::active_theme().ctrl_input_bg) > 1000u);
+    uint32_t dark_bg_px = c_dark.canvas.get_pixel(300, 200);
+    CHECK(light_bg_px != dark_bg_px);
+
+    ui::set_theme(ui::ThemeMode::HighContrast);
+    OffscreenCanvas c_hc(800, 480);
+    host.paint(c_hc.canvas, gfx::Rect{0, 0, 800, 480}, 240u); /* 200% HiDPI test */
+    CHECK(count_non_matching_pixels(c_hc.canvas, ui::active_theme().ctrl_input_bg) > 2000u);
+
+    /* Virtualized 50,000-line paint performance: painting viewport stays O(visible_lines). */
+    ui::set_theme(ui::ThemeMode::Light);
+    editor::TextBuffer huge;
+    ui::String big;
+    big.reserve(50000u * 16u);
+    for (size_t i = 0; i < 50000u; i++) {
+        big.append("line 0123456789\n", 16);
+    }
+    CHECK(huge.set_text(big.c_str(), big.size()));
+    hosted->set_word_wrap(false);
+    hosted->clear_search_highlight();
+    hosted->set_document(&huge);
+    huge.set_caret(huge.line_start(25000));
+    hosted->center_caret_in_view();
+    CHECK(hosted->scroll_y() > 0);
+
+    uint64_t t0 = ui::monotonic_ms();
+    OffscreenCanvas c_huge(400, 240);
+    host.paint(c_huge.canvas, gfx::Rect{0, 0, 400, 240}, 120u);
+    uint64_t elapsed = ui::monotonic_ms() - t0;
+    CHECK(elapsed < 500u);
+    CHECK(count_non_matching_pixels(c_huge.canvas, ui::active_theme().ctrl_input_bg) > 1000u);
+}
+
 } // namespace
 
 int main() {
@@ -716,6 +863,7 @@ int main() {
     test_large_file_50k_lines_performance();
     test_file_io_encodings_eol_and_binary();
     test_search_and_replace_engine();
+    test_editor_view_layout_wrap_and_render();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
