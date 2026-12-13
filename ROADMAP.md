@@ -181,7 +181,7 @@ editor [options] [file[:line[:col]] ...]
 ### Stage 1 — Repository Scaffold, Gap Buffer, File I/O & Search Core
 - [x] **1.1** Initialize `brisa-apps/text-editor` repository scaffold: `.gitignore`, `.gitattributes`, `Makefile` (`all`, `install`, `unit-test`, `check`, `clean`), `share/apps/editor.app`, bilingual `share/locale/{en,es}.lang`, `src/i18n_local.*`, and atomic `src/config.*` (`editor.conf` + recent files + `--sandbox`).
 - [x] **1.2** Implement `GapBuffer` + incremental `LineIndex` + compound/coalesced Undo/Redo journal (`src/buffer.*`) with full UTF-8 codepoint/word navigation and `saved_revision_` dirty tracking.
-- [ ] **1.3** Implement safe file loader & atomic saver (`src/file_io.*`): UTF-8 / UTF-8 BOM / Latin-1 fallback detection, binary NUL read-only guard, `LF`/`CRLF` preservation & conversion, permission-preserving temp+`fsync`+`rename` save, and `stat` external-change detector.
+- [x] **1.3** Implement safe file loader & atomic saver (`src/file_io.*`): UTF-8 / UTF-8 BOM / Latin-1 fallback detection, binary NUL read-only guard, `LF`/`CRLF` preservation & conversion, permission-preserving temp+`fsync`+`rename` save, and `stat` external-change detector.
 - [ ] **1.4** Implement `SearchEngine` (`src/search.*`): forward/backward wrap-around search, case-sensitive & case-insensitive matching, whole-word boundary checks, visible-range match enumeration, and single-Undo-group `replace_all`.
   - *Verify Stage 1:* `make check && make unit-test` passes buffer fuzzing, UTF-8 edge cases, 50,000-line `O(log N)` line-lookup benchmark, atomic save/BOM/CRLF round-trips, and Replace All undo tests.
 

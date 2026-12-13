@@ -1,6 +1,10 @@
 #include "buffer.hpp"
 #include "config.hpp"
+#include "file_io.hpp"
 #include "i18n_local.hpp"
+
+#include <errno.h>
+#include <fcntl.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -395,6 +399,179 @@ void test_large_file_50k_lines_performance() {
     CHECK_STR(tb.line_text(49999).c_str(), "line 0123456789");
 }
 
+bool write_raw_bytes(const char *path, const char *data, size_t len, unsigned int mode = 0644) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, static_cast<mode_t>(mode));
+    if (fd < 0) {
+        return false;
+    }
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, data + off, len - off);
+        if (n <= 0) {
+            close(fd);
+            return false;
+        }
+        off += static_cast<size_t>(n);
+    }
+    close(fd);
+    return true;
+}
+
+ui::String read_raw_bytes(const char *path) {
+    ui::String out;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return out;
+    }
+    char buf[1024];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        out.append(buf, static_cast<size_t>(n));
+    }
+    close(fd);
+    return out;
+}
+
+void test_file_io_encodings_eol_and_binary() {
+    ui::String tmp = make_temp_dir("fileio");
+
+    /* 1. UTF-8 BOM + CRLF round-trip. */
+    ui::String bom_path = ui::String::format("%s/bom_crlf.txt", tmp.c_str());
+    const char bom_raw[] = "\xEF\xBB\xBF" "Hello \xC3\xB1\r\nWorld\r\n";
+    CHECK(write_raw_bytes(bom_path.c_str(), bom_raw, sizeof(bom_raw) - 1));
+
+    editor::TextBuffer tb;
+    editor::FileLoadResult lr = editor::load_file_into_buffer(bom_path.c_str(), &tb);
+    CHECK(lr.ok);
+    CHECK(!lr.is_binary);
+    CHECK(!lr.had_invalid_utf8);
+    CHECK_EQ(lr.encoding, editor::Encoding::Utf8Bom);
+    CHECK_EQ(lr.eol_style, editor::EolStyle::CRLF);
+    CHECK_STR(tb.to_string().c_str(), "Hello \xC3\xB1\nWorld\n");
+    CHECK(!tb.is_dirty());
+
+    /* Edit and save back -> BOM and CRLF preserved. */
+    tb.set_caret(tb.size());
+    CHECK(tb.insert("Line3\n"));
+    editor::FileSaveResult sr = editor::save_buffer_to_file(bom_path.c_str(), tb);
+    CHECK(sr.ok);
+    ui::String saved = read_raw_bytes(bom_path.c_str());
+    const char expected_saved[] = "\xEF\xBB\xBF" "Hello \xC3\xB1\r\nWorld\r\nLine3\r\n";
+    CHECK_EQ(saved.size(), sizeof(expected_saved) - 1);
+    CHECK_EQ(memcmp(saved.c_str(), expected_saved, saved.size()), 0);
+
+    /* Switch to LF + plain UTF-8 and save -> strips BOM and writes LF. */
+    tb.set_encoding(editor::Encoding::Utf8);
+    tb.set_eol_style(editor::EolStyle::LF);
+    sr = editor::save_buffer_to_file(bom_path.c_str(), tb);
+    CHECK(sr.ok);
+    saved = read_raw_bytes(bom_path.c_str());
+    CHECK_STR(saved.c_str(), "Hello \xC3\xB1\nWorld\nLine3\n");
+
+    /* 2. Invalid UTF-8 (Latin-1 0xE9, overlong 0xC0 0xAF, UTF-16 surrogate 0xED 0xA0 0x80). */
+    ui::String bad_path = ui::String::format("%s/latin1.txt", tmp.c_str());
+    const char bad_raw[] = {'c', 'a', 'f', static_cast<char>(0xE9), ' ', static_cast<char>(0xC0),
+                            static_cast<char>(0xAF), ' ', static_cast<char>(0xED),
+                            static_cast<char>(0xA0), static_cast<char>(0x80), '\n'};
+    CHECK(write_raw_bytes(bad_path.c_str(), bad_raw, sizeof(bad_raw)));
+    lr = editor::load_file_into_buffer(bad_path.c_str(), &tb);
+    CHECK(lr.ok);
+    CHECK(lr.had_invalid_utf8);
+    CHECK_EQ(lr.encoding, editor::Encoding::Latin1Lossy);
+    CHECK(!tb.read_only());
+    /* Replacement char U+FFFD appears where invalid bytes stood. */
+    CHECK(tb.to_string().find("\xEF\xBF\xBD") != ui::String::NPOS);
+
+    /* 3. Binary file guard (ELF header with NUL bytes) -> Read-Only safe view. */
+    ui::String bin_path = ui::String::format("%s/sample.elf", tmp.c_str());
+    const char bin_raw[] = {'\x7F', 'E', 'L', 'F', '\x02', '\x01', '\x00', '\x00', 'A', 'B', '\n'};
+    CHECK(write_raw_bytes(bin_path.c_str(), bin_raw, sizeof(bin_raw)));
+    lr = editor::load_file_into_buffer(bin_path.c_str(), &tb);
+    CHECK(lr.ok);
+    CHECK(lr.is_binary);
+    CHECK_EQ(lr.encoding, editor::Encoding::BinaryReadOnly);
+    CHECK(tb.read_only());
+    CHECK_STR(tb.to_string().c_str(), ".ELF....AB\n");
+    CHECK(!tb.insert("nope"));
+
+    /* 4. Atomic save preserves permissions and keeps symlinks intact. */
+    ui::String perm_path = ui::String::format("%s/script.sh", tmp.c_str());
+    CHECK(write_raw_bytes(perm_path.c_str(), "#!/bin/sh\necho 1\n", 17, 0750));
+    CHECK_EQ(chmod(perm_path.c_str(), 0750), 0);
+    ui::String link_path = ui::String::format("%s/script-link.sh", tmp.c_str());
+    CHECK_EQ(symlink(perm_path.c_str(), link_path.c_str()), 0);
+
+    lr = editor::load_file_into_buffer(link_path.c_str(), &tb);
+    CHECK(lr.ok);
+    CHECK(tb.insert("# edited\n"));
+    sr = editor::save_buffer_to_file(link_path.c_str(), tb);
+    CHECK(sr.ok);
+    struct stat lst {};
+    CHECK_EQ(lstat(link_path.c_str(), &lst), 0);
+    CHECK(S_ISLNK(lst.st_mode));
+    struct stat tst {};
+    CHECK_EQ(stat(perm_path.c_str(), &tst), 0);
+    CHECK_EQ(static_cast<unsigned>(tst.st_mode & 0777u), 0750u);
+    CHECK_STR(read_raw_bytes(perm_path.c_str()).c_str(), "# edited\n#!/bin/sh\necho 1\n");
+
+    /* 5. External disk change detector (Unchanged -> Modified -> Deleted). */
+    editor::FileStamp stamp = sr.stamp;
+    CHECK(stamp.valid);
+    CHECK_EQ(editor::check_external_change(link_path.c_str(), stamp),
+             editor::DiskChangeState::Unchanged);
+    CHECK(write_raw_bytes(perm_path.c_str(), "externally modified content\n", 28));
+    CHECK_EQ(editor::check_external_change(link_path.c_str(), stamp),
+             editor::DiskChangeState::Modified);
+    unlink(link_path.c_str());
+    CHECK_EQ(editor::check_external_change(link_path.c_str(), stamp),
+             editor::DiskChangeState::Deleted);
+
+    /* 6. Truncation cap, ENOENT, and EISDIR handling. */
+    ui::String big_path = ui::String::format("%s/cap.txt", tmp.c_str());
+    CHECK(write_raw_bytes(big_path.c_str(), "0123456789abcdef", 16));
+    lr = editor::load_file_into_buffer(big_path.c_str(), &tb, 8);
+    CHECK(lr.ok);
+    CHECK(lr.truncated);
+    CHECK_STR(tb.to_string().c_str(), "01234567");
+
+    ui::String missing = ui::String::format("%s/missing.txt", tmp.c_str());
+    lr = editor::load_file_into_buffer(missing.c_str(), &tb);
+    CHECK(!lr.ok);
+    CHECK(lr.not_found);
+
+    lr = editor::load_file_into_buffer(tmp.c_str(), &tb);
+    CHECK(!lr.ok);
+    CHECK(lr.is_directory);
+    CHECK_EQ(lr.err_no, EISDIR);
+
+    /* 7. CLI path[:line[:col]] parser. */
+    ui::String p;
+    size_t ln = 0;
+    size_t col = 0;
+    editor::parse_path_line_col("/etc/fstab:12:5", &p, &ln, &col);
+    CHECK_STR(p.c_str(), "/etc/fstab");
+    CHECK_EQ(ln, 12u);
+    CHECK_EQ(col, 5u);
+
+    editor::parse_path_line_col("/etc/fstab:7", &p, &ln, &col);
+    CHECK_STR(p.c_str(), "/etc/fstab");
+    CHECK_EQ(ln, 7u);
+    CHECK_EQ(col, 0u);
+
+    /* Existing literal file whose name contains ":9" is not stripped. */
+    ui::String colon_file = ui::String::format("%s/note:9", tmp.c_str());
+    CHECK(write_raw_bytes(colon_file.c_str(), "ok", 2));
+    editor::parse_path_line_col(colon_file.c_str(), &p, &ln, &col);
+    CHECK_STR(p.c_str(), colon_file.c_str());
+    CHECK_EQ(ln, 0u);
+    CHECK_EQ(col, 0u);
+
+    remove_tree(tmp.c_str());
+}
+
 } // namespace
 
 int main() {
@@ -404,6 +581,7 @@ int main() {
     test_utf8_navigation_and_editing();
     test_undo_redo_coalescing_groups_and_dirty();
     test_large_file_50k_lines_performance();
+    test_file_io_encodings_eol_and_binary();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
