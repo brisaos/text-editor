@@ -5,6 +5,7 @@
 #include "file_io.hpp"
 #include "i18n_local.hpp"
 #include "search.hpp"
+#include "syntax.hpp"
 #include "theme.hpp"
 
 #include <errno.h>
@@ -1049,6 +1050,159 @@ void test_editor_view_interaction_ime_and_context_menu() {
     CHECK_STR(tb.to_string().c_str(), "hola ni");
 }
 
+bool has_token_span(const editor::TokenSpan *spans, size_t n, const char *line, const char *text,
+                    editor::TokenKind kind) {
+    size_t tlen = strlen(text);
+    for (size_t i = 0; i < n; i++) {
+        if (spans[i].kind == kind && (spans[i].end - spans[i].start) == tlen &&
+            memcmp(line + spans[i].start, text, tlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void verify_spans_cover_line(const editor::TokenSpan *spans, size_t n, size_t len) {
+    if (len == 0) {
+        CHECK_EQ(n, 0u);
+        return;
+    }
+    CHECK(n > 0u);
+    CHECK_EQ(spans[0].start, 0u);
+    for (size_t i = 0; i < n; i++) {
+        CHECK(spans[i].end > spans[i].start);
+        if (i + 1 < n) {
+            CHECK_EQ(spans[i].end, spans[i + 1].start);
+        }
+    }
+    CHECK_EQ(spans[n - 1].end, static_cast<uint32_t>(len));
+}
+
+void test_syntax_lexer_and_theme_palettes() {
+    /* 1. File extension & shebang auto-detection. */
+    CHECK_EQ(editor::detect_syntax_mode("src/main.cpp"), editor::SyntaxMode::Cpp);
+    CHECK_EQ(editor::detect_syntax_mode("/etc/init.sh"), editor::SyntaxMode::Shell);
+    CHECK_EQ(editor::detect_syntax_mode("Makefile"), editor::SyntaxMode::Shell);
+    CHECK_EQ(editor::detect_syntax_mode("/usr/share/apps/editor.app"), editor::SyntaxMode::Ini);
+    CHECK_EQ(editor::detect_syntax_mode("/etc/fstab"), editor::SyntaxMode::Ini);
+    CHECK_EQ(editor::detect_syntax_mode("ROADMAP.md"), editor::SyntaxMode::Markdown);
+    CHECK_EQ(editor::detect_syntax_mode("package.json"), editor::SyntaxMode::Json);
+    CHECK_EQ(editor::detect_syntax_mode("notes.txt"), editor::SyntaxMode::Plain);
+    CHECK_EQ(editor::detect_syntax_mode("myscript", "#!/bin/sh"), editor::SyntaxMode::Shell);
+    CHECK_EQ(editor::next_syntax_mode(editor::SyntaxMode::Json), editor::SyntaxMode::Plain);
+
+    editor::TokenSpan spans[64];
+    editor::LexerState st = editor::LexerState::Normal;
+
+    /* 2. C++ preprocessor, keywords, types, strings, numbers, and multi-line block comments. */
+    const char *cpp1 = "#include <stdio.h> // ok";
+    size_t n = editor::tokenize_line(editor::SyntaxMode::Cpp, cpp1, strlen(cpp1), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(cpp1));
+    CHECK(has_token_span(spans, n, cpp1, "#include", editor::TokenKind::Preprocessor));
+    CHECK(has_token_span(spans, n, cpp1, "<stdio.h>", editor::TokenKind::String));
+    CHECK(has_token_span(spans, n, cpp1, "// ok", editor::TokenKind::Comment));
+    CHECK_EQ(st, editor::LexerState::Normal);
+
+    const char *cpp2 = "static uint32_t x = 0x2A; /* open";
+    n = editor::tokenize_line(editor::SyntaxMode::Cpp, cpp2, strlen(cpp2), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(cpp2));
+    CHECK(has_token_span(spans, n, cpp2, "static", editor::TokenKind::Keyword));
+    CHECK(has_token_span(spans, n, cpp2, "uint32_t", editor::TokenKind::Type));
+    CHECK(has_token_span(spans, n, cpp2, "0x2A", editor::TokenKind::Number));
+    CHECK(has_token_span(spans, n, cpp2, "/* open", editor::TokenKind::Comment));
+    CHECK_EQ(st, editor::LexerState::BlockComment);
+
+    const char *cpp3 = "still comment */ return 0;";
+    n = editor::tokenize_line(editor::SyntaxMode::Cpp, cpp3, strlen(cpp3), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(cpp3));
+    CHECK(has_token_span(spans, n, cpp3, "still comment */", editor::TokenKind::Comment));
+    CHECK(has_token_span(spans, n, cpp3, "return", editor::TokenKind::Keyword));
+    CHECK_EQ(st, editor::LexerState::Normal);
+
+    /* 3. Shell shebang, keyword, variable, string, and comment. */
+    const char *sh1 = "export PATH=\"$HOME/bin\" # set path";
+    st = editor::LexerState::Normal;
+    n = editor::tokenize_line(editor::SyntaxMode::Shell, sh1, strlen(sh1), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(sh1));
+    CHECK(has_token_span(spans, n, sh1, "export", editor::TokenKind::Keyword));
+    CHECK(has_token_span(spans, n, sh1, "\"$HOME/bin\"", editor::TokenKind::String));
+    CHECK(has_token_span(spans, n, sh1, "# set path", editor::TokenKind::Comment));
+
+    /* 4. INI / .conf / .lang section, key, operator, boolean, and {0} placeholder. */
+    const char *ini1 = "[section]";
+    n = editor::tokenize_line(editor::SyntaxMode::Ini, ini1, strlen(ini1), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(ini1));
+    CHECK(has_token_span(spans, n, ini1, "[section]", editor::TokenKind::Heading));
+
+    const char *ini2 = "word_wrap = true";
+    n = editor::tokenize_line(editor::SyntaxMode::Ini, ini2, strlen(ini2), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(ini2));
+    CHECK(has_token_span(spans, n, ini2, "word_wrap", editor::TokenKind::Keyword));
+    CHECK(has_token_span(spans, n, ini2, "=", editor::TokenKind::Operator));
+    CHECK(has_token_span(spans, n, ini2, "true", editor::TokenKind::Type));
+
+    /* 5. Markdown heading, inline code, bold, and fenced code blocks. */
+    const char *md1 = "# Title";
+    st = editor::LexerState::Normal;
+    n = editor::tokenize_line(editor::SyntaxMode::Markdown, md1, strlen(md1), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(md1));
+    CHECK(has_token_span(spans, n, md1, "# Title", editor::TokenKind::Heading));
+
+    const char *md2 = "```cpp";
+    n = editor::tokenize_line(editor::SyntaxMode::Markdown, md2, strlen(md2), &st, spans, 64);
+    CHECK_EQ(st, editor::LexerState::CodeFence);
+    const char *md3 = "int x = 1;";
+    n = editor::tokenize_line(editor::SyntaxMode::Markdown, md3, strlen(md3), &st, spans, 64);
+    CHECK(has_token_span(spans, n, md3, "int x = 1;", editor::TokenKind::String));
+    const char *md4 = "```";
+    n = editor::tokenize_line(editor::SyntaxMode::Markdown, md4, strlen(md4), &st, spans, 64);
+    CHECK_EQ(st, editor::LexerState::Normal);
+
+    /* 6. JSON property keys vs string values, numbers, and keywords. */
+    const char *js1 = "  \"port\": 8080, \"ok\": true, \"name\": \"brisa\"";
+    st = editor::LexerState::Normal;
+    n = editor::tokenize_line(editor::SyntaxMode::Json, js1, strlen(js1), &st, spans, 64);
+    verify_spans_cover_line(spans, n, strlen(js1));
+    CHECK(has_token_span(spans, n, js1, "\"port\"", editor::TokenKind::Heading));
+    CHECK(has_token_span(spans, n, js1, "8080", editor::TokenKind::Number));
+    CHECK(has_token_span(spans, n, js1, "true", editor::TokenKind::Keyword));
+    CHECK(has_token_span(spans, n, js1, "\"brisa\"", editor::TokenKind::String));
+
+    /* 7. WCAG AA contrast check (>= 4.5:1) across Light, Dark, and High Contrast palettes. */
+    const ui::ThemeMode modes[] = {ui::ThemeMode::Light, ui::ThemeMode::Dark,
+                                   ui::ThemeMode::HighContrast};
+    const editor::TokenKind kinds[] = {
+        editor::TokenKind::Normal,       editor::TokenKind::Comment,
+        editor::TokenKind::String,       editor::TokenKind::Number,
+        editor::TokenKind::Keyword,      editor::TokenKind::Type,
+        editor::TokenKind::Preprocessor, editor::TokenKind::Heading,
+        editor::TokenKind::Operator,
+    };
+    for (size_t mi = 0; mi < 3; mi++) {
+        ui::ThemeTokens th = ui::make_theme(modes[mi]);
+        for (size_t ki = 0; ki < sizeof(kinds) / sizeof(kinds[0]); ki++) {
+            gfx::Color c = editor::syntax_token_color(kinds[ki], th);
+            float ratio = ui::contrast_ratio(c, th.ctrl_input_bg);
+            CHECK(ratio >= 4.5f);
+        }
+    }
+
+    /* 8. EditorView renders syntax-highlighted multi-line C++ with Word Wrap cleanly. */
+    editor::TextBuffer tb;
+    CHECK(tb.set_text("/* multi-line\n   block comment */\nstatic int main_val = 42;\n"));
+    ui::WidgetHost host;
+    editor::EditorView *view = new editor::EditorView();
+    view->set_document(&tb);
+    view->set_syntax_mode(editor::SyntaxMode::Cpp);
+    view->set_word_wrap(true);
+    host.set_root(view, true);
+    host.layout(320, 160);
+    ui::set_theme(ui::ThemeMode::Dark);
+    OffscreenCanvas c_syn(320, 160);
+    host.paint(c_syn.canvas, gfx::Rect{0, 0, 320, 160}, 120u);
+    CHECK(count_non_matching_pixels(c_syn.canvas, ui::active_theme().ctrl_input_bg) > 500u);
+}
+
 } // namespace
 
 int main() {
@@ -1062,6 +1216,7 @@ int main() {
     test_search_and_replace_engine();
     test_editor_view_layout_wrap_and_render();
     test_editor_view_interaction_ime_and_context_menu();
+    test_syntax_lexer_and_theme_palettes();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -54,12 +54,13 @@ bool rect_contains(gfx::Rect r, int32_t x, int32_t y) {
 
 EditorView::EditorView()
     : doc_(nullptr), loop_(nullptr), word_wrap_(false), show_line_numbers_(true),
-      use_monospace_(true), insert_spaces_(true), tab_width_(4), zoom_percent_(100), scroll_x_(0),
+      use_monospace_(true), insert_spaces_(true), syntax_enabled_(true),
+      syntax_mode_(SyntaxMode::Plain), tab_width_(4), zoom_percent_(100), scroll_x_(0),
       scroll_y_(0), drag_mode_(DragMode::None), drag_origin_px_(0), drag_origin_scroll_(0),
       gutter_anchor_line_(0), last_drag_x_(0), last_drag_y_(0), autoscroll_timer_id_(0),
       wrap_cache_valid_(false), cached_rev_(0), cached_line_count_(0), cached_wrap_width_(0),
       cached_font_px_(0), cached_mono_(true), cached_tab_width_(4), cached_text_scale_(1.0f),
-      cached_max_line_px_(0) {
+      cached_max_line_px_(0), cached_syntax_rev_(0), cached_syntax_mode_(SyntaxMode::Plain) {
     set_focusable(true);
     set_accessible_name("Text Editor");
 }
@@ -85,6 +86,7 @@ void EditorView::set_document(TextBuffer *doc) {
     doc_ = doc;
     scroll_x_ = 0;
     scroll_y_ = 0;
+    syntax_states_.clear();
     invalidate_wrap_cache();
     clamp_scroll();
     invalidate();
@@ -127,6 +129,24 @@ void EditorView::set_use_monospace(bool mono) {
     use_monospace_ = mono;
     invalidate_wrap_cache();
     clamp_scroll();
+    invalidate();
+}
+
+void EditorView::set_syntax_mode(SyntaxMode mode) {
+    if (syntax_mode_ == mode) {
+        return;
+    }
+    syntax_mode_ = mode;
+    syntax_states_.clear();
+    invalidate();
+}
+
+void EditorView::set_syntax_highlighting(bool enabled) {
+    if (syntax_enabled_ == enabled) {
+        return;
+    }
+    syntax_enabled_ = enabled;
+    syntax_states_.clear();
     invalidate();
 }
 
@@ -730,15 +750,68 @@ int32_t EditorView::draw_run_with_tabs(ui::PaintContext &ctx, const gfx::Font *f
     return base_x + rel_x;
 }
 
+LexerState EditorView::entry_state_for_line(size_t line) const {
+    if (!syntax_enabled_ || !doc_ ||
+        (syntax_mode_ != SyntaxMode::Cpp && syntax_mode_ != SyntaxMode::Markdown)) {
+        return LexerState::Normal;
+    }
+    uint64_t rev = doc_->revision();
+    if (syntax_states_.empty() || cached_syntax_rev_ != rev ||
+        cached_syntax_mode_ != syntax_mode_) {
+        syntax_states_.clear();
+        syntax_states_.push_back(static_cast<uint8_t>(LexerState::Normal));
+        cached_syntax_rev_ = rev;
+        cached_syntax_mode_ = syntax_mode_;
+    }
+    size_t max_line = doc_->line_count();
+    if (line >= max_line) {
+        line = max_line > 0 ? (max_line - 1) : 0;
+    }
+    while (syntax_states_.size() <= line) {
+        size_t prev = syntax_states_.size() - 1;
+        ui::String prev_text = doc_->line_text(prev);
+        LexerState st = static_cast<LexerState>(syntax_states_[prev]);
+        LexerState next_st = scan_line_end_state(syntax_mode_, prev_text.c_str(), prev_text.size(),
+                                                 st);
+        if (!syntax_states_.push_back(static_cast<uint8_t>(next_st))) {
+            return LexerState::Normal;
+        }
+    }
+    return static_cast<LexerState>(syntax_states_[line]);
+}
+
 void EditorView::paint_segment_text(ui::PaintContext &ctx, const gfx::Font *f, size_t logical_line,
                                     const ui::String &line_str, size_t seg_start, size_t seg_end,
                                     int32_t base_x, int32_t y, gfx::Color default_color) const {
-    (void)logical_line;
     if (seg_end <= seg_start || seg_end > line_str.size()) {
         return;
     }
-    draw_run_with_tabs(ctx, f, base_x, base_x, y, line_str.c_str() + seg_start,
-                       seg_end - seg_start, default_color);
+    if (!syntax_enabled_ || syntax_mode_ == SyntaxMode::Plain) {
+        draw_run_with_tabs(ctx, f, base_x, base_x, y, line_str.c_str() + seg_start,
+                           seg_end - seg_start, default_color);
+        return;
+    }
+
+    const ui::ThemeTokens &t = ui::active_theme();
+    LexerState st = entry_state_for_line(logical_line);
+    TokenSpan spans[128];
+    size_t n = tokenize_line(syntax_mode_, line_str.c_str(), line_str.size(), &st, spans, 128);
+
+    int32_t cur_x = base_x;
+    for (size_t i = 0; i < n; i++) {
+        size_t s = spans[i].start;
+        size_t e = spans[i].end;
+        if (e <= seg_start) {
+            continue;
+        }
+        if (s >= seg_end) {
+            break;
+        }
+        size_t cs = ui::max(s, seg_start);
+        size_t ce = ui::min(e, seg_end);
+        gfx::Color c = syntax_token_color(spans[i].kind, t);
+        cur_x = draw_run_with_tabs(ctx, f, base_x, cur_x, y, line_str.c_str() + cs, ce - cs, c);
+    }
 }
 
 void EditorView::wrap_logical_line(size_t line, int32_t max_width,

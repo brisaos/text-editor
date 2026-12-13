@@ -6,6 +6,7 @@
 #include "font_manager.hpp"
 #include "loop.hpp"
 #include "search.hpp"
+#include "syntax.hpp"
 #include "text_edit.hpp"
 #include "widget.hpp"
 #include "widgets.hpp"
@@ -54,6 +55,12 @@ class EditorView : public ui::Widget, public ui::ImeClient {
 
     void set_use_monospace(bool mono);
     bool use_monospace() const { return use_monospace_; }
+
+    void set_syntax_mode(SyntaxMode mode);
+    SyntaxMode syntax_mode() const { return syntax_mode_; }
+
+    void set_syntax_highlighting(bool enabled);
+    bool syntax_highlighting() const { return syntax_enabled_; }
 
     void set_insert_spaces(bool spaces) { insert_spaces_ = spaces; }
     bool insert_spaces() const { return insert_spaces_; }
@@ -174,6 +181,7 @@ class EditorView : public ui::Widget, public ui::ImeClient {
 
     void invalidate_wrap_cache() const;
     void ensure_wrap_cache() const;
+    LexerState entry_state_for_line(size_t line) const;
     void clamp_scroll();
     void paint_scrollbars(ui::PaintContext &ctx) const;
     void compute_vscroll_thumb(gfx::Rect *out_track, gfx::Rect *out_thumb) const;
@@ -187,6 +195,8 @@ class EditorView : public ui::Widget, public ui::ImeClient {
     bool show_line_numbers_;
     bool use_monospace_;
     bool insert_spaces_;
+    bool syntax_enabled_;
+    SyntaxMode syntax_mode_;
     int32_t tab_width_;
     int32_t zoom_percent_;
 
@@ -218,6 +228,11 @@ class EditorView : public ui::Widget, public ui::ImeClient {
     mutable float cached_text_scale_;
     mutable int32_t cached_max_line_px_;
     mutable ui::Vec<size_t> wrap_prefix_;
+
+    /* Lazily extended multi-line lexer entry states (1 byte per line, C++/Markdown only). */
+    mutable uint64_t cached_syntax_rev_;
+    mutable SyntaxMode cached_syntax_mode_;
+    mutable ui::Vec<uint8_t> syntax_states_;
 };
 
 } // namespace editor
