@@ -201,5 +201,5 @@ editor [options] [file[:line[:col]] ...]
 ### Stage 4 — BrisaOS Integration, QEMU Screenshot Tests & Documentation
 - [x] **4.1** Add surgical `os/` integration hooks: optional `Window::on_close_request` veto in `os/src/ui/app.{hpp,cpp}`, `editor` icon fallback in `os/src/desktop/{taskbar,alt_tab}.cpp`, and host auto-sandbox in `os/scripts/run-app.sh`.
 - [x] **4.2** Add headless QEMU integration & screenshot test (`os/scripts/test-editor.sh`, wired into `os/Makefile` `test`): boots BrisaOS, verifies opening `/etc/fstab` in `/bin/editor` (Light & Dark screenshots), exercises `Ctrl+F` search, edits & saves a file in `/tmp`, tests `explorer` `F4` Edit launch, and verifies clean `Alt+F4` exit.
-- [ ] **4.3** Write `brisa-apps/text-editor/README.md`, document Brisa Notepad in `os/docs/16-apps.md`, and mark task **11.4** complete in `os/ROADMAP.md`.
+- [x] **4.3** Write `brisa-apps/text-editor/README.md`, document Brisa Notepad in `os/docs/16-apps.md`, and mark task **11.4** complete in `os/ROADMAP.md`.
   - *Verify Stage 4:* Full `make check && make && make test` in `os/` passes (0 errors, all unit + QEMU boot + screenshot tests green).
