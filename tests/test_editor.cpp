@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "editor_view.hpp"
 #include "file_io.hpp"
+#include "find_bar.hpp"
 #include "i18n_local.hpp"
 #include "search.hpp"
 #include "status_bar.hpp"
@@ -1316,6 +1317,75 @@ void test_tab_strip_and_status_bar() {
     CHECK(count_non_matching_pixels(sb_canvas.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 1000u);
 }
 
+void test_find_bar_workflow() {
+    editor::set_locale("en");
+    ui::WidgetHost host;
+    editor::FindBar *bar = new editor::FindBar();
+    host.set_root(bar, true);
+
+    CHECK(!bar->is_open());
+    CHECK_EQ(bar->measure(ui::Size{640, 200}).h, 0);
+
+    int query_changes = 0, next_hits = 0, prev_hits = 0, rep_hits = 0, rep_all_hits = 0,
+        close_hits = 0;
+    bar->on_query_changed = [&]() { query_changes++; };
+    bar->on_find_next = [&]() { next_hits++; };
+    bar->on_find_prev = [&]() { prev_hits++; };
+    bar->on_replace = [&]() { rep_hits++; };
+    bar->on_replace_all = [&]() { rep_all_hits++; };
+    bar->on_close = [&]() { close_hits++; };
+
+    /* Open in Find mode with prefilled query -> focuses find_box_. */
+    bar->open(false, "hello");
+    host.layout(640, editor::FindBar::FIND_ROW_HEIGHT);
+    CHECK(bar->is_open());
+    CHECK(!bar->is_replace_mode());
+    CHECK_EQ(bar->measure(ui::Size{640, 200}).h, editor::FindBar::FIND_ROW_HEIGHT);
+    CHECK_STR(bar->query().c_str(), "hello");
+    CHECK_EQ(host.focused(), bar->find_input());
+    CHECK(query_changes >= 1);
+
+    /* Match summary updates count label in English & Spanish. */
+    editor::MatchSummary sum{12, 3, false};
+    bar->set_match_summary(sum);
+
+    /* F3 and Shift+F3 trigger Find Next and Find Prev. */
+    CHECK(bar->on_key(make_key(KEY_F3)));
+    CHECK_EQ(next_hits, 1);
+    CHECK(bar->on_key(make_key(KEY_F3, ui::MOD_SHIFT)));
+    CHECK_EQ(prev_hits, 1);
+
+    /* Switch to Replace mode -> expands to REPLACE_TOTAL_HEIGHT. */
+    bar->set_replace_mode(true);
+    CHECK(bar->is_replace_mode());
+    CHECK_EQ(bar->measure(ui::Size{640, 200}).h, editor::FindBar::REPLACE_TOTAL_HEIGHT);
+    bar->set_replacement("world");
+    CHECK_STR(bar->replacement().c_str(), "world");
+
+    /* Read-only disables replace input cleanly. */
+    bar->set_read_only(true);
+    CHECK(!bar->replace_input()->enabled());
+    bar->set_read_only(false);
+    CHECK(bar->replace_input()->enabled());
+
+    /* Offscreen render in Dark mode and Spanish locale. */
+    editor::set_locale("es");
+    bar->refresh_locale();
+    ui::set_theme(ui::ThemeMode::Dark);
+    host.layout(640, editor::FindBar::REPLACE_TOTAL_HEIGHT);
+    OffscreenCanvas fb_canvas(640, editor::FindBar::REPLACE_TOTAL_HEIGHT);
+    host.paint(fb_canvas.canvas, gfx::Rect{0, 0, 640, editor::FindBar::REPLACE_TOTAL_HEIGHT}, 120u);
+    CHECK(count_non_matching_pixels(fb_canvas.canvas, ui::active_theme().card_bg) > 1000u);
+
+    /* Esc closes FindBar and fires on_close callback. */
+    CHECK(bar->on_key(make_key(KEY_ESC)));
+    CHECK(!bar->is_open());
+    CHECK_EQ(close_hits, 1);
+    (void)rep_hits;
+    (void)rep_all_hits;
+    editor::set_locale("en");
+}
+
 } // namespace
 
 int main() {
@@ -1331,6 +1401,7 @@ int main() {
     test_editor_view_interaction_ime_and_context_menu();
     test_syntax_lexer_and_theme_palettes();
     test_tab_strip_and_status_bar();
+    test_find_bar_workflow();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

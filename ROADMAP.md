@@ -193,7 +193,7 @@ editor [options] [file[:line[:col]] ...]
 
 ### Stage 3 — Multi-Tab Shell, Find/Replace Bar, File Picker & Modals
 - [x] **3.1** Build `TabStrip` (`src/tab_strip.*`) and `StatusBar` (`src/status_bar.*`): multi-tab switching, dirty (`•`) indicator, `+` / `×` / middle-click close, clickable `LF`/`CRLF` and syntax mode pills, `Ln/Col`, selection length, and Zoom `%`.
-- [ ] **3.2** Build docked non-modal `FindBar` (`src/find_bar.*`): `Ctrl+F` / `Ctrl+H` modes, live match counter, `Aa` / `ab` toggles, `F3` / `Shift+F3`, Replace & Replace All, and `Esc` focus return.
+- [x] **3.2** Build docked non-modal `FindBar` (`src/find_bar.*`): `Ctrl+F` / `Ctrl+H` modes, live match counter, `Aa` / `ab` toggles, `F3` / `Shift+F3`, Replace & Replace All, and `Esc` focus return.
 - [ ] **3.3** Build native Fluent modals (`src/file_dialog.*`): in-app **Open** & **Save As** file picker (Quick Access, breadcrumbs/`..`, extension filter, overwrite confirmation), **Go to Line** (`Ctrl+G`), **Unsaved Changes** (*Save / Don't Save / Cancel*), and external disk-change reload banner.
 - [ ] **3.4** Assemble `EditorApp` & `main.cpp` (`src/editor_app.*`, `src/main.cpp`): `ui::MenuBar` (*File / Edit / View*), CLI `file[:line[:col]]` parser, deduplicated tab opening, `$XDG_RUNTIME_DIR` live theme/language reload, and `[READY]` diagnostic line.
   - *Verify Stage 3:* `make check && make unit-test` passes full-window Light/Dark/High Contrast/200% HiDPI offscreen render tests, modal workflows, and Spanish (`es`) UI checks; `make run-app APP=editor` runs cleanly on host Wayland.
