@@ -8,5 +8,5 @@ app_id = org.brisa.editor
 category = Accessories
 mime_types = text/plain
 extensions = txt,md,c,h,cpp,hpp,conf,lang,log,ini,json,cfg,xml,yaml,yml,makefile,mk,csv,toml,diff,patch
-pinned = true
+pinned = false
 desktop_icon = false

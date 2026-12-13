@@ -268,6 +268,7 @@ int main(int argc, char **argv) {
         }
         eapp.host().dispatch_key(ev);
     };
+    win->on_close_request = [&eapp]() { return eapp.request_quit(); };
     win->on_close = [&app]() { app.quit(0); };
 
     bool ready_printed = false;
