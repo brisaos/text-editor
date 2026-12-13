@@ -2,6 +2,7 @@
 #include "config.hpp"
 #include "file_io.hpp"
 #include "i18n_local.hpp"
+#include "search.hpp"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -572,6 +573,138 @@ void test_file_io_encodings_eol_and_binary() {
     remove_tree(tmp.c_str());
 }
 
+void test_search_and_replace_engine() {
+    editor::TextBuffer tb;
+    CHECK(tb.set_text("Hola ni\xC3\xB1o, NI\xC3\x91O, \xC3\xA1rbol \xC3\x81RBOL, foo foobar (foo) a_foo\n"
+                      "aaaa \xC3\x97 \xC3\xB7 foo"));
+
+    editor::SearchOptions opts;
+    editor::SearchMatch m;
+
+    /* 1. Case-insensitive UTF-8 Spanish Latin-1 matching. */
+    opts.match_case = false;
+    opts.whole_word = false;
+    opts.wrap_around = true;
+    CHECK(editor::SearchEngine::find_next(tb, "ni\xC3\xB1o", 0, opts, &m));
+    CHECK(!m.wrapped);
+    CHECK_STR(tb.slice(m.start, m.end - m.start).c_str(), "ni\xC3\xB1o");
+
+    CHECK(editor::SearchEngine::find_next(tb, "ni\xC3\xB1o", m.end, opts, &m));
+    CHECK(!m.wrapped);
+    CHECK_STR(tb.slice(m.start, m.end - m.start).c_str(), "NI\xC3\x91O");
+
+    /* Wrap-around forward returns to first match with wrapped=true. */
+    CHECK(editor::SearchEngine::find_next(tb, "ni\xC3\xB1o", m.end, opts, &m));
+    CHECK(m.wrapped);
+    CHECK_STR(tb.slice(m.start, m.end - m.start).c_str(), "ni\xC3\xB1o");
+
+    /* U+00D7 ('×') must NOT case-fold to U+00F7 ('÷'). */
+    CHECK(editor::SearchEngine::find_next(tb, "\xC3\x97", 0, opts, &m));
+    editor::SearchMatch m2;
+    opts.wrap_around = false;
+    CHECK(!editor::SearchEngine::find_next(tb, "\xC3\x97", m.end, opts, &m2));
+    opts.wrap_around = true;
+
+    /* 2. Case-sensitive matching finds only exact case. */
+    opts.match_case = true;
+    editor::MatchSummary sum = editor::SearchEngine::summarize_matches(tb, "NI\xC3\x91O", 0, 0, opts);
+    CHECK_EQ(sum.total, 1u);
+    CHECK_EQ(sum.active_index, 0u);
+
+    /* 3. Whole-word filtering ("foo" matches "foo", "(foo)", and trailing "foo", not foobar/a_foo). */
+    opts.match_case = true;
+    opts.whole_word = true;
+    sum = editor::SearchEngine::summarize_matches(tb, "foo", 0, 0, opts);
+    CHECK_EQ(sum.total, 3u);
+
+    CHECK(editor::SearchEngine::find_next(tb, "foo", 0, opts, &m));
+    sum = editor::SearchEngine::summarize_matches(tb, "foo", m.start, m.end, opts);
+    CHECK_EQ(sum.active_index, 1u);
+
+    /* Backward wrap from start of first match lands on the 3rd match at EOF. */
+    editor::SearchMatch prev;
+    CHECK(editor::SearchEngine::find_prev(tb, "foo", m.start, opts, &prev));
+    CHECK(prev.wrapped);
+    CHECK_EQ(prev.end, tb.size());
+
+    /* 4. Non-overlapping forward/backward parity on "aaaa" with "aa". */
+    editor::TextBuffer rep_tb;
+    CHECK(rep_tb.set_text("aaaa"));
+    opts.match_case = true;
+    opts.whole_word = false;
+    opts.wrap_around = true;
+
+    CHECK(editor::SearchEngine::find_next(rep_tb, "aa", 0, opts, &m));
+    CHECK_EQ(m.start, 0u);
+    CHECK_EQ(m.end, 2u);
+    CHECK(editor::SearchEngine::find_next(rep_tb, "aa", m.end, opts, &m));
+    CHECK_EQ(m.start, 2u);
+    CHECK_EQ(m.end, 4u);
+    CHECK(editor::SearchEngine::find_prev(rep_tb, "aa", m.start, opts, &prev));
+    CHECK_EQ(prev.start, 0u);
+    CHECK_EQ(prev.end, 2u);
+    CHECK(!prev.wrapped);
+
+    /* 5. Viewport find_in_range & summary cap. */
+    ui::Vec<editor::SearchMatch> visible;
+    editor::SearchEngine::find_in_range(tb, "foo", tb.line_start(1), tb.size(),
+                                        editor::SearchOptions{true, true, true}, &visible);
+    CHECK_EQ(visible.size(), 1u);
+    CHECK_EQ(visible[0].end, tb.size());
+
+    editor::MatchSummary capped =
+        editor::SearchEngine::summarize_matches(tb, "o", 0, 0, editor::SearchOptions{}, 3);
+    CHECK_EQ(capped.total, 3u);
+    CHECK(capped.capped);
+
+    /* 6. replace_current replaces selected match and advances to next match. */
+    CHECK(rep_tb.set_text("cat dog cat bird cat"));
+    rep_tb.mark_saved();
+    opts = editor::SearchOptions{true, true, true};
+    CHECK(editor::SearchEngine::find_next(rep_tb, "cat", 0, opts, &m));
+    rep_tb.set_selection(m.start, m.end);
+    editor::SearchMatch next_m;
+    CHECK(editor::SearchEngine::replace_current(&rep_tb, "cat", "fox", opts, &next_m));
+    CHECK_STR(rep_tb.to_string().c_str(), "fox dog cat bird cat");
+    CHECK(next_m.valid());
+    CHECK_STR(rep_tb.selected_text().c_str(), "cat");
+    CHECK_EQ(rep_tb.sel_start(), 8u);
+
+    /* Selection that doesn't match query is untouched. */
+    rep_tb.set_selection(4, 7); /* "dog" */
+    CHECK(!editor::SearchEngine::replace_current(&rep_tb, "cat", "fox", opts));
+    CHECK_STR(rep_tb.to_string().c_str(), "fox dog cat bird cat");
+
+    /* 7. replace_all: replacement containing needle ("a"->"aa") & multiline single-step Undo/Redo. */
+    CHECK(rep_tb.set_text("a b a\na"));
+    rep_tb.set_caret(2);
+    rep_tb.mark_saved();
+    size_t count = editor::SearchEngine::replace_all(&rep_tb, "a", "aa\nX",
+                                                     editor::SearchOptions{true, false, true});
+    CHECK_EQ(count, 3u);
+    CHECK_STR(rep_tb.to_string().c_str(), "aa\nX b aa\nX\naa\nX");
+    CHECK_EQ(rep_tb.line_count(), 5u);
+    CHECK(rep_tb.is_dirty());
+
+    /* One single Ctrl+Z reverts ALL 3 replacements, restores LineIndex, caret, and clean state. */
+    CHECK(rep_tb.undo());
+    CHECK_STR(rep_tb.to_string().c_str(), "a b a\na");
+    CHECK_EQ(rep_tb.line_count(), 2u);
+    CHECK_EQ(rep_tb.caret(), 2u);
+    CHECK(!rep_tb.is_dirty());
+
+    /* One single Ctrl+Y reapplies ALL 3 replacements cleanly. */
+    CHECK(rep_tb.redo());
+    CHECK_STR(rep_tb.to_string().c_str(), "aa\nX b aa\nX\naa\nX");
+    CHECK_EQ(rep_tb.line_count(), 5u);
+    CHECK(rep_tb.is_dirty());
+
+    /* Read-only blocks replace_all cleanly. */
+    rep_tb.set_read_only(true);
+    CHECK_EQ(editor::SearchEngine::replace_all(&rep_tb, "X", "Y", editor::SearchOptions{}), 0u);
+    rep_tb.set_read_only(false);
+}
+
 } // namespace
 
 int main() {
@@ -582,6 +715,7 @@ int main() {
     test_undo_redo_coalescing_groups_and_dirty();
     test_large_file_50k_lines_performance();
     test_file_io_encodings_eol_and_binary();
+    test_search_and_replace_engine();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
