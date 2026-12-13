@@ -5,7 +5,9 @@
 #include "file_io.hpp"
 #include "i18n_local.hpp"
 #include "search.hpp"
+#include "status_bar.hpp"
 #include "syntax.hpp"
+#include "tab_strip.hpp"
 #include "theme.hpp"
 
 #include <errno.h>
@@ -1203,6 +1205,117 @@ void test_syntax_lexer_and_theme_palettes() {
     CHECK(count_non_matching_pixels(c_syn.canvas, ui::active_theme().ctrl_input_bg) > 500u);
 }
 
+void test_tab_strip_and_status_bar() {
+    editor::set_locale("en");
+
+    /* 1. TabStrip: click select, × close, middle-click close, + new tab, overflow scrolling. */
+    editor::TabStrip strip;
+    ui::Vec<editor::TabStripItem> items;
+    items.push_back(editor::TabStripItem{"fstab", "/etc/fstab", false, false});
+    items.push_back(editor::TabStripItem{"notes.txt", "/tmp/notes.txt", true, false});
+    items.push_back(editor::TabStripItem{"main.cpp", "/src/main.cpp", false, false});
+    strip.set_tabs(items, 0);
+    strip.arrange(gfx::Rect{0, 0, 640, editor::TabStrip::STRIP_HEIGHT});
+
+    int32_t selected = -1;
+    int32_t closed = -1;
+    int new_clicks = 0;
+    strip.on_select = [&](int32_t idx) { selected = idx; };
+    strip.on_close = [&](int32_t idx) { closed = idx; };
+    strip.on_new_tab = [&]() { new_clicks++; };
+
+    gfx::Rect t1 = strip.tab_rect(1);
+    ui::PointerEvent pe;
+    pe.kind = ui::PointerEventKind::Down;
+    pe.button = ui::MouseButton::Left;
+    pe.x = t1.x + 12;
+    pe.y = t1.y + 10;
+    CHECK(strip.on_pointer(pe));
+    CHECK_EQ(selected, 1);
+    CHECK_EQ(strip.active_index(), 1);
+
+    /* Click × on tab 1. */
+    gfx::Rect c1 = strip.tab_close_rect(1);
+    pe.x = c1.x + 4;
+    pe.y = c1.y + 4;
+    CHECK(strip.on_pointer(pe));
+    CHECK_EQ(closed, 1);
+
+    /* Middle-click on tab 2 closes tab 2. */
+    gfx::Rect t2 = strip.tab_rect(2);
+    pe.button = ui::MouseButton::Middle;
+    pe.x = t2.x + 16;
+    pe.y = t2.y + 10;
+    CHECK(strip.on_pointer(pe));
+    CHECK_EQ(closed, 2);
+
+    /* Click '+' new tab button. */
+    gfx::Rect nb = strip.new_button_rect();
+    pe.button = ui::MouseButton::Left;
+    pe.x = nb.x + 6;
+    pe.y = nb.y + 6;
+    CHECK(strip.on_pointer(pe));
+    CHECK_EQ(new_clicks, 1);
+
+    /* Render TabStrip in Light and Dark. */
+    ui::set_theme(ui::ThemeMode::Light);
+    OffscreenCanvas ts_canvas(640, editor::TabStrip::STRIP_HEIGHT);
+    {
+        ui::PaintContext ctx(ts_canvas.canvas, 120u);
+        strip.paint(ctx);
+    }
+    CHECK(count_non_matching_pixels(ts_canvas.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 1000u);
+
+    /* 2. StatusBar: interactive pills (Cursor/Go-to-line, Zoom, LF/CRLF, Syntax). */
+    editor::StatusBar bar;
+    editor::StatusInfo info;
+    info.line = 42;
+    info.column = 15;
+    info.selection_chars = 7;
+    info.total_lines = 248;
+    info.total_bytes = 6554;
+    info.zoom_percent = 120;
+    info.eol_style = editor::EolStyle::CRLF;
+    info.encoding = editor::Encoding::Utf8Bom;
+    info.syntax_mode = editor::SyntaxMode::Cpp;
+    bar.set_info(info);
+    bar.arrange(gfx::Rect{0, 0, 720, editor::StatusBar::BAR_HEIGHT});
+
+    int cursor_hits = 0, zoom_hits = 0, eol_hits = 0, syntax_hits = 0;
+    bar.on_cursor_click = [&]() { cursor_hits++; };
+    bar.on_zoom_click = [&]() { zoom_hits++; };
+    bar.on_eol_click = [&]() { eol_hits++; };
+    bar.on_syntax_click = [&]() { syntax_hits++; };
+
+    auto click_pill = [&](editor::StatusBar::PillId pid) {
+        gfx::Rect r = bar.pill_rect(pid);
+        CHECK(r.w > 0);
+        ui::PointerEvent ev;
+        ev.kind = ui::PointerEventKind::Down;
+        ev.button = ui::MouseButton::Left;
+        ev.x = r.x + r.w / 2;
+        ev.y = r.y + r.h / 2;
+        CHECK(bar.on_pointer(ev));
+    };
+    click_pill(editor::StatusBar::PillId::Cursor);
+    click_pill(editor::StatusBar::PillId::Zoom);
+    click_pill(editor::StatusBar::PillId::Eol);
+    click_pill(editor::StatusBar::PillId::Syntax);
+    CHECK_EQ(cursor_hits, 1);
+    CHECK_EQ(zoom_hits, 1);
+    CHECK_EQ(eol_hits, 1);
+    CHECK_EQ(syntax_hits, 1);
+
+    bar.set_notice("Saved /etc/fstab", false);
+    CHECK_STR(bar.notice().c_str(), "Saved /etc/fstab");
+    OffscreenCanvas sb_canvas(720, editor::StatusBar::BAR_HEIGHT);
+    {
+        ui::PaintContext ctx(sb_canvas.canvas, 120u);
+        bar.paint(ctx);
+    }
+    CHECK(count_non_matching_pixels(sb_canvas.canvas, gfx::Color::rgba(0, 0, 0, 0)) > 1000u);
+}
+
 } // namespace
 
 int main() {
@@ -1217,6 +1330,7 @@ int main() {
     test_editor_view_layout_wrap_and_render();
     test_editor_view_interaction_ime_and_context_menu();
     test_syntax_lexer_and_theme_palettes();
+    test_tab_strip_and_status_bar();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

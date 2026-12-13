@@ -187,12 +187,12 @@ editor [options] [file[:line[:col]] ...]
 
 ### Stage 2 — Virtualized `EditorView` & Lightweight Syntax Highlighting
 - [x] **2.1** Build `EditorView` (`src/editor_view.*`): virtualized visible-line painting, optional line-number gutter, active-line tint, unwrapped horizontal+vertical scrolling, and lazy visual **Word Wrap** (`Alt+Z`).
-- [x] **2.2** Add full mouse & keyboard interaction in `EditorView`: click/drag/double/triple-click selection, edge auto-scroll, smart `Home`, `Tab`/`Shift+Tab` block indent, auto-indent on `Enter`, `Ctrl+D` / `Ctrl+Shift+K` / `Alt+Up/Down`, `F5` timestamp, `Ctrl+Wheel` / `Ctrl+±/0` zoom (`50%–300%`), right-click `ContextMenu`, and `ui::ImeClient`.
-- [x] **2.3** Implement zero-allocation visible-line syntax lexer (`src/syntax.*`) for Plain Text, C/C++, Shell, INI/`.conf`/`.app`, Markdown, and JSON with Light/Dark/High Contrast token palettes.
+- [ ] **2.2** Add full mouse & keyboard interaction in `EditorView`: click/drag/double/triple-click selection, edge auto-scroll, smart `Home`, `Tab`/`Shift+Tab` block indent, auto-indent on `Enter`, `Ctrl+D` / `Ctrl+Shift+K` / `Alt+Up/Down`, `F5` timestamp, `Ctrl+Wheel` / `Ctrl+±/0` zoom (`50%–300%`), right-click `ContextMenu`, and `ui::ImeClient`.
+- [ ] **2.3** Implement zero-allocation visible-line syntax lexer (`src/syntax.*`) for Plain Text, C/C++, Shell, INI/`.conf`/`.app`, Markdown, and JSON with Light/Dark/High Contrast token palettes.
   - *Verify Stage 2:* `make check && make unit-test` passes offscreen `EditorView` layout, hit-testing, word-wrap geometry, indentation, lexer token spans, and HiDPI rendering tests.
 
 ### Stage 3 — Multi-Tab Shell, Find/Replace Bar, File Picker & Modals
-- [ ] **3.1** Build `TabStrip` (`src/tab_strip.*`) and `StatusBar` (`src/status_bar.*`): multi-tab switching, dirty (`•`) indicator, `+` / `×` / middle-click close, clickable `LF`/`CRLF` and syntax mode pills, `Ln/Col`, selection length, and Zoom `%`.
+- [x] **3.1** Build `TabStrip` (`src/tab_strip.*`) and `StatusBar` (`src/status_bar.*`): multi-tab switching, dirty (`•`) indicator, `+` / `×` / middle-click close, clickable `LF`/`CRLF` and syntax mode pills, `Ln/Col`, selection length, and Zoom `%`.
 - [ ] **3.2** Build docked non-modal `FindBar` (`src/find_bar.*`): `Ctrl+F` / `Ctrl+H` modes, live match counter, `Aa` / `ab` toggles, `F3` / `Shift+F3`, Replace & Replace All, and `Esc` focus return.
 - [ ] **3.3** Build native Fluent modals (`src/file_dialog.*`): in-app **Open** & **Save As** file picker (Quick Access, breadcrumbs/`..`, extension filter, overwrite confirmation), **Go to Line** (`Ctrl+G`), **Unsaved Changes** (*Save / Don't Save / Cancel*), and external disk-change reload banner.
 - [ ] **3.4** Assemble `EditorApp` & `main.cpp` (`src/editor_app.*`, `src/main.cpp`): `ui::MenuBar` (*File / Edit / View*), CLI `file[:line[:col]]` parser, deduplicated tab opening, `$XDG_RUNTIME_DIR` live theme/language reload, and `[READY]` diagnostic line.
