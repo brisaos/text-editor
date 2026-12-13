@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/input-event-codes.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -852,6 +853,202 @@ void test_editor_view_layout_wrap_and_render() {
     CHECK(count_non_matching_pixels(c_huge.canvas, ui::active_theme().ctrl_input_bg) > 1000u);
 }
 
+ui::KeyEvent make_key(uint32_t keycode, uint32_t mods = ui::MOD_NONE, const char *utf8 = nullptr) {
+    ui::KeyEvent ev;
+    ev.kind = ui::KeyEventKind::Down;
+    ev.keycode = keycode;
+    ev.modifiers = mods;
+    if (utf8) {
+        size_t n = strlen(utf8);
+        if (n > sizeof(ev.utf8)) {
+            n = sizeof(ev.utf8);
+        }
+        memcpy(ev.utf8, utf8, n);
+        ev.utf8_len = static_cast<uint8_t>(n);
+    }
+    return ev;
+}
+
+void test_editor_view_interaction_ime_and_context_menu() {
+    editor::TextBuffer tb;
+    CHECK(tb.set_text("    alpha beta\ngamma delta\nepsilon\nzeta\neta\ntheta\niota\nkappa"));
+
+    ui::WidgetHost host;
+    editor::EditorView *view = new editor::EditorView();
+    view->set_document(&tb);
+    host.set_root(view, true);
+    host.layout(360, 120);
+    host.set_focus(view, true);
+
+    /* 1. Double-click selects word; triple-click selects line; gutter click selects line. */
+    ui::Point pt_alpha = view->point_from_offset(5); /* inside "alpha" */
+    ui::PointerEvent pe;
+    pe.kind = ui::PointerEventKind::Down;
+    pe.button = ui::MouseButton::Left;
+    pe.x = pt_alpha.x + 2;
+    pe.y = pt_alpha.y + 2;
+    pe.click_count = 2;
+    CHECK(host.dispatch_pointer(pe));
+    CHECK_STR(tb.selected_text().c_str(), "alpha");
+
+    pe.click_count = 3;
+    CHECK(host.dispatch_pointer(pe));
+    CHECK_STR(tb.selected_text().c_str(), "    alpha beta\n");
+
+    gfx::Rect gr = view->gutter_rect();
+    pe.click_count = 1;
+    pe.x = gr.x + 6;
+    pe.y = view->point_from_offset(tb.line_start(1)).y + 2;
+    CHECK(host.dispatch_pointer(pe));
+    CHECK_STR(tb.selected_text().c_str(), "gamma delta\n");
+    pe.kind = ui::PointerEventKind::Up;
+    CHECK(host.dispatch_pointer(pe));
+
+    /* 2. Drag-selection past bottom viewport edge triggers edge auto-scroll. */
+    int32_t sy_before = view->scroll_y();
+    ui::Point pt_top = view->point_from_offset(0);
+    pe.kind = ui::PointerEventKind::Down;
+    pe.button = ui::MouseButton::Left;
+    pe.x = pt_top.x + 2;
+    pe.y = pt_top.y + 2;
+    pe.click_count = 1;
+    CHECK(host.dispatch_pointer(pe));
+
+    pe.kind = ui::PointerEventKind::Motion;
+    pe.y = 220; /* well past 120px viewport bottom */
+    CHECK(host.dispatch_pointer(pe));
+    CHECK(view->scroll_y() > sy_before);
+    CHECK(tb.has_selection());
+
+    pe.kind = ui::PointerEventKind::Up;
+    CHECK(host.dispatch_pointer(pe));
+
+    /* 3. Right-click opens ContextMenu overlay on host. */
+    pe.kind = ui::PointerEventKind::Down;
+    pe.button = ui::MouseButton::Right;
+    pe.x = 120;
+    pe.y = 40;
+    CHECK(host.dispatch_pointer(pe));
+    CHECK(view->is_context_menu_open());
+    view->close_context_menu();
+    CHECK(!view->is_context_menu_open());
+
+    /* 4. Auto-indent on Enter, smart Home, Tab/Shift+Tab block indent. */
+    CHECK(tb.set_text("    hello\n    world"));
+    tb.set_caret(tb.line_end(0));
+    CHECK(view->on_key(make_key(KEY_ENTER)));
+    CHECK_STR(tb.line_text(1).c_str(), "    ");
+    CHECK(view->on_key(make_key(KEY_X, ui::MOD_NONE, "x")));
+    CHECK_STR(tb.line_text(1).c_str(), "    x");
+
+    /* Smart Home jumps to first non-space, then column 0. */
+    CHECK(view->on_key(make_key(KEY_HOME)));
+    CHECK_EQ(tb.caret(), tb.line_start(1) + 4u);
+    CHECK(view->on_key(make_key(KEY_HOME)));
+    CHECK_EQ(tb.caret(), tb.line_start(1));
+
+    /* Select all and Tab / Shift+Tab indents and unindents every line. */
+    CHECK(view->on_key(make_key(KEY_A, ui::MOD_CTRL)));
+    CHECK(view->on_key(make_key(KEY_TAB)));
+    CHECK_STR(tb.line_text(0).c_str(), "        hello");
+    CHECK(view->on_key(make_key(KEY_TAB, ui::MOD_SHIFT)));
+    CHECK_STR(tb.line_text(0).c_str(), "    hello");
+
+    /* 5. Line shortcuts: Ctrl+D, Alt+Up/Down, Ctrl+Shift+K, F5 timestamp. */
+    CHECK(tb.set_text("one\ntwo"));
+    tb.set_caret(0);
+    CHECK(view->on_key(make_key(KEY_D, ui::MOD_CTRL)));
+    CHECK_STR(tb.to_string().c_str(), "one\none\ntwo");
+    CHECK(view->on_key(make_key(KEY_DOWN, ui::MOD_ALT)));
+    CHECK_STR(tb.to_string().c_str(), "one\ntwo\none");
+    CHECK(view->on_key(make_key(KEY_K, ui::MOD_CTRL | ui::MOD_SHIFT)));
+    CHECK_STR(tb.to_string().c_str(), "one\ntwo");
+
+    CHECK(tb.set_text(""));
+    CHECK(view->on_key(make_key(KEY_F5)));
+    /* Timestamp format: "HH:MM YYYY-MM-DD" (16 bytes, ':' at 2, '-' at 10 & 13). */
+    ui::String ts = tb.to_string();
+    CHECK_EQ(ts.size(), 16u);
+    CHECK_EQ(ts[2], ':');
+    CHECK_EQ(ts[5], ' ');
+    CHECK_EQ(ts[10], '-');
+    CHECK_EQ(ts[13], '-');
+
+    /* 6. Clipboard Cut/Copy/Paste normalizes CRLF -> LF. */
+    ui::clipboard().set_text("lineA\r\nlineB\rlineC");
+    CHECK(tb.set_text(""));
+    CHECK(view->on_key(make_key(KEY_V, ui::MOD_CTRL)));
+    CHECK_STR(tb.to_string().c_str(), "lineA\nlineB\nlineC");
+    CHECK(view->on_key(make_key(KEY_A, ui::MOD_CTRL)));
+    CHECK(view->on_key(make_key(KEY_X, ui::MOD_CTRL)));
+    CHECK_STR(tb.to_string().c_str(), "");
+    CHECK_STR(ui::clipboard().text().c_str(), "lineA\nlineB\nlineC");
+    CHECK(view->on_key(make_key(KEY_Z, ui::MOD_CTRL)));
+    CHECK_STR(tb.to_string().c_str(), "lineA\nlineB\nlineC");
+    CHECK(view->on_key(make_key(KEY_Z, ui::MOD_CTRL | ui::MOD_SHIFT)));
+    CHECK_STR(tb.to_string().c_str(), "");
+
+    /* 7. Zoom via Ctrl+Wheel, Ctrl+=, Ctrl+-, Ctrl+0, plus Alt+Z & Ctrl+Shift+L toggles. */
+    int32_t last_zoom = 0;
+    view->on_zoom_changed = [&](int32_t z) { last_zoom = z; };
+    CHECK(view->on_key(make_key(KEY_EQUAL, ui::MOD_CTRL)));
+    CHECK_EQ(view->zoom_percent(), 110);
+    CHECK_EQ(last_zoom, 110);
+    ui::WheelEvent zwe;
+    zwe.dy = -1;
+    zwe.modifiers = ui::MOD_CTRL;
+    CHECK(view->on_wheel(zwe));
+    CHECK_EQ(view->zoom_percent(), 120);
+    CHECK(view->on_key(make_key(KEY_0, ui::MOD_CTRL)));
+    CHECK_EQ(view->zoom_percent(), 100);
+
+    CHECK(view->on_key(make_key(KEY_Z, ui::MOD_ALT)));
+    CHECK(view->word_wrap());
+    CHECK(view->on_key(make_key(KEY_L, ui::MOD_CTRL | ui::MOD_SHIFT)));
+    CHECK(!view->show_line_numbers());
+
+    /* 8. Unhandled app-level shortcuts return false so EditorApp catches them. */
+    CHECK(!view->on_key(make_key(KEY_S, ui::MOD_CTRL)));
+    CHECK(!view->on_key(make_key(KEY_F, ui::MOD_CTRL)));
+    CHECK(!view->on_key(make_key(KEY_ESC)));
+
+    /* 9. Read-only fires on_readonly_blocked without mutating document. */
+    int ro_hits = 0;
+    view->on_readonly_blocked = [&]() { ro_hits++; };
+    CHECK(tb.set_text("locked"));
+    tb.set_read_only(true);
+    CHECK(view->on_key(make_key(KEY_A, ui::MOD_NONE, "a")));
+    CHECK_EQ(ro_hits, 1);
+    CHECK_STR(tb.to_string().c_str(), "locked");
+    tb.set_read_only(false);
+
+    /* 10. ui::ImeClient preedit, commit, surrounding text, and cursor rect. */
+    CHECK(tb.set_text("hola "));
+    tb.set_caret(tb.size());
+    view->ime_set_preedit("ni", 2, 2);
+    CHECK(view->ime_state().active);
+    CHECK_STR(view->ime_state().preedit.c_str(), "ni");
+
+    OffscreenCanvas c_ime(360, 120);
+    host.paint(c_ime.canvas, gfx::Rect{0, 0, 360, 120}, 120u);
+    CHECK(count_non_matching_pixels(c_ime.canvas, ui::active_theme().ctrl_input_bg) > 10u);
+
+    view->ime_commit_text("ni\xC3\xB1o");
+    CHECK(!view->ime_state().active);
+    CHECK_STR(tb.to_string().c_str(), "hola ni\xC3\xB1o");
+
+    ui::String surr;
+    size_t surr_c = 0, surr_a = 0;
+    view->ime_surrounding_text(&surr, &surr_c, &surr_a);
+    CHECK_STR(surr.c_str(), "hola ni\xC3\xB1o");
+    CHECK_EQ(surr_c, tb.size());
+    CHECK_EQ(surr_a, tb.size());
+    CHECK(view->ime_cursor_rect().h >= 14);
+
+    view->ime_delete_surrounding(2, 0); /* deletes 'o' (1 byte) + snaps to 'ñ' lead -> deletes "ño" */
+    CHECK_STR(tb.to_string().c_str(), "hola ni");
+}
+
 } // namespace
 
 int main() {
@@ -864,6 +1061,7 @@ int main() {
     test_file_io_encodings_eol_and_binary();
     test_search_and_replace_engine();
     test_editor_view_layout_wrap_and_render();
+    test_editor_view_interaction_ime_and_context_menu();
 
     printf("[TEST] text-editor: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
