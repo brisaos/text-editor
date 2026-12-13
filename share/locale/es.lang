@@ -1,0 +1,117 @@
+# Brisa Notepad — Catálogo de idioma español
+
+editor.app.name = Bloc de notas
+editor.app.untitled = Sin título
+editor.lang.display_name = Español
+
+# Menu titles
+editor.menu.file = Archivo
+editor.menu.edit = Editar
+editor.menu.view = Ver
+
+# File menu
+editor.file.new_tab = Nueva pestaña
+editor.file.open = Abrir...
+editor.file.open_recent = Abrir reciente
+editor.file.clear_recent = Limpiar recientes
+editor.file.no_recent = Sin archivos recientes
+editor.file.save = Guardar
+editor.file.save_as = Guardar como...
+editor.file.save_all = Guardar todo
+editor.file.reload = Recargar del disco
+editor.file.close_tab = Cerrar pestaña
+editor.file.exit = Salir
+
+# Edit menu
+editor.edit.undo = Deshacer
+editor.edit.redo = Rehacer
+editor.edit.cut = Cortar
+editor.edit.copy = Copiar
+editor.edit.paste = Pegar
+editor.edit.delete = Eliminar
+editor.edit.select_all = Seleccionar todo
+editor.edit.find = Buscar
+editor.edit.replace = Reemplazar
+editor.edit.goto_line = Ir a la línea...
+editor.edit.insert_time_date = Hora y fecha
+
+# View menu
+editor.view.word_wrap = Ajuste de línea
+editor.view.line_numbers = Números de línea
+editor.view.syntax = Resaltado de sintaxis
+editor.view.font_mono = Fuente monoespaciada
+editor.view.font_sans = Fuente proporcional
+editor.view.zoom_in = Acercar
+editor.view.zoom_out = Alejar
+editor.view.zoom_reset = Restablecer zoom
+editor.view.status_bar = Barra de estado
+
+# Find & Replace bar
+editor.find.placeholder = Buscar
+editor.find.replace_placeholder = Reemplazar
+editor.find.match_case = Coincidir mayúsculas
+editor.find.whole_word = Palabra completa
+editor.find.prev = Anterior
+editor.find.next = Siguiente
+editor.find.replace_btn = Reemplazar
+editor.find.replace_all_btn = Reemplazar todo
+editor.find.no_results = Sin resultados
+editor.find.count = {0} de {1}
+editor.find.replaced_one = Se reemplazó 1 coincidencia
+editor.find.replaced_many = Se reemplazaron {0} coincidencias
+
+# Dialogs
+editor.dialog.open_title = Abrir archivo
+editor.dialog.save_title = Guardar archivo como
+editor.dialog.open_btn = Abrir
+editor.dialog.save_btn = Guardar
+editor.dialog.dont_save_btn = No guardar
+editor.dialog.cancel_btn = Cancelar
+editor.dialog.overwrite_title = ¿Sobrescribir archivo?
+editor.dialog.overwrite_msg = "{0}" ya existe. ¿Deseas reemplazarlo?
+editor.dialog.unsaved_title = Cambios sin guardar
+editor.dialog.unsaved_msg = ¿Deseas guardar los cambios en "{0}"?
+editor.dialog.goto_title = Ir a la línea
+editor.dialog.goto_prompt = Número de línea (o línea:columna):
+editor.dialog.goto_btn = Ir
+editor.dialog.filename_label = Nombre de archivo
+editor.dialog.filter_text = Archivos de texto
+editor.dialog.filter_all = Todos los archivos
+editor.dialog.new_folder = Nueva carpeta
+
+# Quick access places
+editor.place.home = Inicio
+editor.place.root = Raíz
+editor.place.tmp = Temporal
+editor.place.media = Unidades
+
+# Inline banners & notices
+editor.banner.binary_readonly = Archivo binario detectado: abierto en modo solo lectura.
+editor.banner.latin1_warning = Se detectaron bytes no UTF-8 y se reemplazaron las secuencias inválidas. Usa Guardar como para no sobrescribir el original.
+editor.banner.disk_changed = "{0}" cambió en el disco.
+editor.banner.disk_changed_dirty = "{0}" cambió en el disco y tiene cambios sin guardar.
+editor.banner.reload_btn = Recargar
+editor.banner.dismiss_btn = Descartar
+editor.notice.saved = Guardado {0}
+editor.notice.save_failed = No se pudo guardar {0}: {1}
+editor.notice.open_failed = No se pudo abrir {0}: {1}
+editor.notice.reloaded = Recargado {0}
+editor.notice.readonly = El documento es de solo lectura
+
+# Status bar
+editor.status.ln_col = Lín. {0}, Col. {1}
+editor.status.sel = ({0} seleccionados)
+editor.status.lines_one = 1 línea
+editor.status.lines_many = {0} líneas
+editor.status.eol_lf = LF
+editor.status.eol_crlf = CRLF
+editor.status.enc_utf8 = UTF-8
+editor.status.enc_utf8_bom = UTF-8 BOM
+editor.status.enc_latin1 = Latin-1 (Con pérdida)
+editor.status.enc_binary = Binario (SL)
+editor.status.mode_plain = Texto plano
+editor.status.mode_cpp = C/C++
+editor.status.mode_shell = Shell
+editor.status.mode_ini = INI/Conf
+editor.status.mode_markdown = Markdown
+editor.status.mode_json = JSON
