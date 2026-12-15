@@ -2,7 +2,7 @@
 id = editor
 name = Brisa Notepad
 name_es = Bloc de notas
-icon = file
+icon = app-editor
 exec = /bin/editor %f
 app_id = org.brisa.editor
 category = Accessories
