@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout text-editor
+        uses: actions/checkout@v7
+        with:
+          path: brisa-apps/text-editor
+
+      - name: Checkout BrisaOS (UI toolkit and graphics libraries)
+        uses: actions/checkout@v7
+        with:
+          repository: brisaos/brisaos
+          path: os
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential musl-tools linux-libc-dev ca-certificates bison bzip2 \
+            meson ninja-build pkg-config python3-mako
+
+      - name: Restore BrisaOS dependency cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/brisa-text
+            ~/.cache/brisa-imagelibs
+            ~/.cache/brisa-wayland
+            ~/.cache/brisa-clients
+          key: deps-v1-${{ hashFiles('os/scripts/build-text-deps.sh', 'os/scripts/build-image-libs.sh', 'os/scripts/build-wayland.sh', 'os/scripts/build-havoc.sh') }}
+
+      - name: Build libui and text-editor
+        run: make -C os build-app APP=text-editor
+
+      - name: Static checks and unit tests
+        run: make -C brisa-apps/text-editor BRISA_OS_DIR="$PWD/os" check all unit-test

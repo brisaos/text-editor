@@ -1,5 +1,7 @@
 # Brisa Notepad (`text-editor`)
 
+[![CI](https://github.com/brisaos/text-editor/actions/workflows/ci.yml/badge.svg)](https://github.com/brisaos/text-editor/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Native lightweight text and code-friendly editor for **BrisaOS** (Roadmap task **11.4**), built with `libui.a` and static `musl-gcc`. It pairs a Windows 11 Notepad-inspired Fluent UI (Mica window backdrop, multi-tab strip, docked non-modal Find/Replace bar, Light/Dark/High Contrast, HiDPI) with a fast Gap Buffer engine, atomic zero-data-loss saving, and ~0% idle CPU.
 
 - **Binary:** `/bin/editor`
@@ -65,7 +67,18 @@ editor [options] [file[:line[:col]] ...]
 
 ## Build & Test
 
-Inside Linux / WSL (with `../os` built):
+Requires Linux x86_64 or WSL2 (Ubuntu 24.04 is the reference) and a checkout of [BrisaOS](https://github.com/brisaos/brisaos), which provides the UI toolkit (`libui.a`) and the graphics libraries. The `Makefile` expects it at `../../os`; set `BRISA_OS_DIR=...` to use another path.
+
+```bash
+sudo apt-get install -y build-essential musl-tools linux-libc-dev bison bzip2 meson ninja-build pkg-config python3-mako curl git
+
+git clone https://github.com/brisaos/brisaos.git os
+git clone https://github.com/brisaos/text-editor.git brisa-apps/text-editor
+make -C os build-app APP=text-editor   # builds libui.a, its dependencies and this app
+cd brisa-apps/text-editor
+```
+
+Then, inside this repository:
 
 ```bash
 make check          # GCC -fanalyzer static analysis on all sources and tests
@@ -73,9 +86,17 @@ make                # static musl-gcc build -> build/editor
 make unit-test      # host unit, fuzz, stress, WCAG, and offscreen canvas tests
 ```
 
-From `../os`:
+From the BrisaOS repository:
 
 ```bash
 make run-app APP=editor                   # run directly on host Wayland (WSLg/Linux)
 bash scripts/test-editor.sh               # headless QEMU integration & screenshot test
 ```
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Report security issues privately, as described in [`SECURITY.md`](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). The binary links statically against third-party libraries listed in the BrisaOS [third-party licenses](https://github.com/brisaos/brisaos/blob/main/THIRD_PARTY_LICENSES.md). BrisaOS is an independent project, not affiliated with Microsoft.
