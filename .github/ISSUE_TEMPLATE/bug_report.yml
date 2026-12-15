@@ -1,0 +1,24 @@
+name: Bug report
+description: Report a crash, build error or unexpected behavior in Brisa Notepad
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Include error messages or screenshots, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: Where it ran (BrisaOS in QEMU, host Wayland or WSLg) and the commits of this repository and of brisaos.
+    validations:
+      required: false
